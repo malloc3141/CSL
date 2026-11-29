@@ -38,6 +38,7 @@ SESSION_PIPELINES: dict[str, str] = {
     "baseline": "app.pipeline.baseline:BaselinePipeline",
     "csl": "app.pipeline.csl:CslPipeline",
     "csl-shorten": "app.pipeline.csl:CslShortenPipeline",  # csl + the prompt changes of 2026-11-23
+    "csl-init": "app.pipeline.csl:CslInitPipeline",  # csl + the setup chat experiment (csl/setup.py)
 }
 
 # Pipelines that make no LLM calls. Sessions that ask for one of these need no access code.

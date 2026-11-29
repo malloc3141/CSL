@@ -15,7 +15,7 @@ from __future__ import annotations
 from ...protocol import Message
 from ...session import Session
 from ..base import Classroom, InitResult, SpeakerDecision, StateUpdate, TextSink
-from . import discussion, knowledge
+from . import discussion, knowledge, setup
 
 
 class CslPipeline:
@@ -41,3 +41,13 @@ class CslPipeline:
 class CslShortenPipeline(CslPipeline):
     name = "csl-shorten"
     shorten = True
+
+
+class CslInitPipeline(CslPipeline):
+    """csl with the setup chat of the initialization experiment (setup.py, Seongho). Everything after the
+    setup chat is csl's."""
+
+    name = "csl-init"
+
+    async def init_turn(self, session: Session, out: TextSink) -> InitResult:
+        return await setup.init_turn(session, out)
