@@ -27,6 +27,7 @@ const Body = styled.p<{ $bg: string }>`
   color: ${({ theme }) => theme.colors.GRAY[900]};
   font-size: 14px;
   line-height: 1.5;
+  white-space: pre-wrap; /* keep line breaks, e.g. the numbered options of the csl-init setup chat */
 `;
 
 type BubbleProps = {
