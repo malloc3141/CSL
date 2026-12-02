@@ -44,10 +44,13 @@ class CslShortenPipeline(CslPipeline):
 
 
 class CslInitPipeline(CslPipeline):
-    """csl with the setup chat of the initialization experiment (setup.py, Seongho). Everything after the
-    setup chat is csl's."""
+    """csl with the setup chat of the initialization experiment (setup.py, Seongho), and csl's classroom with
+    one more rule (setup.STATE_ONLY_RULE). The discussion is csl's."""
 
     name = "csl-init"
 
     async def init_turn(self, session: Session, out: TextSink) -> InitResult:
         return await setup.init_turn(session, out)
+
+    async def build_classroom(self, session: Session) -> Classroom:
+        return await setup.build_classroom(session)
