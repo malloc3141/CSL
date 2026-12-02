@@ -19,7 +19,7 @@
   "learningDirection": "학습 방향",
   "classroomSetup": "교실 구성",
   "topic": "주제",
-  "topicPlaceholder": "학습할 주제를 입력하세요",
+  "topicPlaceholder": "학습할 주제를 입력하세요 (예: 여름은 왜 겨울보다 더울까요?)",
   "enterTopic": "주제 제출",
   "accessCode": "접속 코드",
   "startingSession": "세션을 시작하는 중…",
