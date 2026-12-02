@@ -131,8 +131,10 @@ export default function ChatPage() {
   const { t } = useI18n();
   const router = useRouter();
   const sessionId = useCurrentSessionId();
-  const { snapshot, connection, error, actions } = useCslSession(sessionId ?? null);
+  const { snapshot, connection, error, actions, typingHeld } = useCslSession(sessionId ?? null);
   const [draft, setDraft] = useState("");
+  const composing = useRef(false);
+  const continueWhileEditing = useRef(false);
   const [selected, setSelected] = useState<string | null>(null);
   const [panelOpen, setPanelOpen] = useState(true);
   const [prefs, setPrefs] = useState<Prefs>(readPrefs);
@@ -190,6 +192,17 @@ export default function ChatPage() {
   const ended = phase === "ended";
   const waiting = status === "waiting_user";
   const running = phase === "discussion" && status === "running" && connection === "open";
+
+  const canHoldForTyping = running && pace?.auto === true;
+
+  function updateTyping(value: string) {
+    if (composing.current || value.trim()) {
+      if (canHoldForTyping && !continueWhileEditing.current) actions.setTyping(true);
+    } else {
+      continueWhileEditing.current = false;
+      if (typingHeld) actions.setTyping(false);
+    }
+  }
 
   const versionOf = (id: string) => {
     const all = snapshot?.states[id];
@@ -294,11 +307,28 @@ export default function ChatPage() {
           waiting={waiting}
           canSend={Boolean(snapshot) && !ended && connection === "open"}
           onOpenUnderstanding={(id) => openPanel(id, "message")}
-          onDraftChange={setDraft}
+          typingHeld={typingHeld}
+          onContinue={() => {
+            if (actions.setTyping(false, true)) continueWhileEditing.current = true;
+          }}
+          onDraftChange={(value) => {
+            setDraft(value);
+            updateTyping(value);
+          }}
+          onCompositionStart={() => {
+            composing.current = true;
+            updateTyping(draft);
+          }}
+          onCompositionEnd={(value) => {
+            composing.current = false;
+            updateTyping(value);
+          }}
           onSubmit={() => {
-            if (!draft.trim()) return;
-            actions.say(draft.trim());
-            setDraft("");
+            if (composing.current || !draft.trim()) return;
+            if (actions.say(draft.trim())) {
+              continueWhileEditing.current = false;
+              setDraft("");
+            }
           }}
         >
           <DiscussionControls

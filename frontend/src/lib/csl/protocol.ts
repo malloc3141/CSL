@@ -325,6 +325,7 @@ export type ClientCommand =
   | { type: "init.finish"; data?: Empty }
   | { type: "discussion.start"; data: StartDiscussion }
   | { type: "user.message"; data: UserMessage }
+  | { type: "typing.changed"; data: { active: boolean; immediate?: boolean } }
   | { type: "control.pause"; data?: Empty }
   | { type: "control.resume"; data?: Empty }
   | { type: "control.step"; data?: Empty }

@@ -60,6 +60,8 @@ type ComposerProps = {
   value: string;
   onChange: (value: string) => void;
   onSubmit: () => void;
+  onCompositionStart?: () => void;
+  onCompositionEnd?: (value: string) => void;
   placeholder?: string;
   disabled?: boolean;
 };
@@ -68,6 +70,8 @@ export function Composer({
   value,
   onChange,
   onSubmit,
+  onCompositionStart,
+  onCompositionEnd,
   placeholder = "Join the discussion...",
   disabled = false,
 }: ComposerProps) {
@@ -85,6 +89,8 @@ export function Composer({
         disabled={disabled}
         aria-label={placeholder}
         onChange={(event) => onChange(event.target.value)}
+        onCompositionStart={onCompositionStart}
+        onCompositionEnd={(event) => onCompositionEnd?.(event.currentTarget.value)}
       />
       <Send type="submit" aria-label={t("send")} title={t("send")} disabled={disabled || !value.trim()}>
         <SendHorizontal size={20} aria-hidden="true" />

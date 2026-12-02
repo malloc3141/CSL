@@ -98,6 +98,8 @@
   "resumeHint": "토론 재개를 눌러 다시 시도하세요.",
   "messages": "메시지",
   "understandingChanged": "{name}의 이해 내용이 바뀌었습니다",
+  "typingHoldDescription": "입력 중이라 다음 대화 생성을 잠시 보류했어요. 질문을 보내거나 입력 내용을 지우면 다시 진행돼요.",
+  "continueNow": "지금 바로 진행하기",
   "explainUnderstanding": "이해한 내용을 설명해 보세요…",
   "joinDiscussion": "토론에 참여하세요…",
   "participantUnderstanding": "참가자의 이해",

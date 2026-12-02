@@ -176,7 +176,7 @@ def create_app(settings: Optional[Settings] = None, pipeline: Optional[Pipeline]
                 if ctype == "ping":
                     conn.push({"type": "pong", "seq": None, "ts": time.time(), "data": {}})
                 else:
-                    runner.submit(ctype, model)
+                    runner.submit(ctype, model, conn)
         except (WebSocketDisconnect, RuntimeError):
             pass
         finally:

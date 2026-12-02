@@ -46,7 +46,9 @@ from .protocol import (
     Status,
     StatusChanged,
     TurnCancelled,
+    TypingChanged,
     UserInvited,
+    UserMessage,
     Wire,
 )
 from .session import Session, current_session, new_id
@@ -172,6 +174,7 @@ class SessionRunner:
         self._committing = False
         self._error_hold = False
         self._auto_paused = False
+        self._typing_connections: set[Connection] = set()
         session.log = lambda type_, data: self.emit(type_, data, broadcast=False)
 
     # ------------------------------------------------------------------ lifecycle / io
@@ -224,12 +227,19 @@ class SessionRunner:
         if not self.connections:
             # Nobody is watching: stop spending tokens.
             self.inbox.put_nowait(("_auto_pause", None))
+        if conn in self._typing_connections:
+            self.inbox.put_nowait(("typing.changed", (conn, TypingChanged(active=False))))
 
-    def submit(self, type_: str, data: Wire) -> None:
+    def submit(self, type_: str, data: Wire, conn: Optional[Connection] = None) -> None:
         """Queue a validated client command."""
         self.last_activity = time.time()
+        if isinstance(data, TypingChanged):
+            self.inbox.put_nowait((type_, (conn, data)))
+            return
         self.emit(f"client.{type_}", data, broadcast=False)
         self.inbox.put_nowait((type_, data))
+        if conn is not None and isinstance(data, UserMessage) and data.text.strip():
+            self.inbox.put_nowait(("typing.changed", (conn, TypingChanged(active=False))))
 
     def _save(self) -> None:
         s = self.session
@@ -367,7 +377,7 @@ class SessionRunner:
         elif ctype == "session.end":
             if s.phase != "ended":
                 self._set_phase("ended", "user")
-        elif ctype in ("ui.event", "_auto_pause", "_auto_resume"):
+        elif ctype in ("ui.event", "typing.changed", "_auto_pause", "_auto_resume"):
             pass  # ui.event is only logged (in submit)
         else:
             self._error("invalid_command", f"'{ctype}' is not valid in phase '{s.phase}'.")
@@ -536,7 +546,8 @@ class SessionRunner:
                         turn_task = None
                     self._set_phase("ended", "turn_limit")
                     break
-                if turn_task is None and s.status != "waiting_user" and not self._error_hold:
+                if (turn_task is None and not self._typing_connections
+                        and s.status != "waiting_user" and not self._error_hold):
                     turn_task = asyncio.create_task(self._agent_turn())
                 if get_task is None:
                     get_task = asyncio.create_task(self.inbox.get())
@@ -552,6 +563,11 @@ class SessionRunner:
                         await self._abort_turn(turn_task)
                         turn_task = None
                     await self._handle_discussion_command(ctype, data)
+                    # Cancel buffered generation while keeping a visible turn intact.
+                    if (ctype == "typing.changed" and self._typing_connections
+                            and turn_task is not None and s.active_turn is None and not self._committing):
+                        await self._abort_turn(turn_task)
+                        turn_task = None
         finally:
             for task in (turn_task, get_task):
                 if task is not None and not task.done():
@@ -570,6 +586,15 @@ class SessionRunner:
             await self._handle_common(ctype, data)
         elif ctype == "user.message":
             await self._on_user_message(data)
+        elif ctype == "typing.changed":
+            conn, typing = data
+            if typing.active and conn in self.connections:
+                self._typing_connections.add(conn)
+            elif conn in self._typing_connections:
+                self._typing_connections.remove(conn)
+                if (typing.immediate and not self._typing_connections
+                        and s.status == "running" and s.pace.auto):
+                    self._open_gate_now()
         elif ctype == "control.pause":
             self._auto_paused = False
             self._set_status("paused" if s.status == "running" else s.status)

@@ -98,6 +98,8 @@
   "resumeHint": "Press Resume to try again.",
   "messages": "Messages",
   "understandingChanged": "{name}’s understanding changed",
+  "typingHoldDescription": "The next reply is on hold while you type. The discussion will continue when you send your question or clear the input.",
+  "continueNow": "Continue now",
   "explainUnderstanding": "Explain your understanding…",
   "joinDiscussion": "Join the discussion…",
   "participantUnderstanding": "Participant understanding",
