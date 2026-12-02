@@ -165,6 +165,7 @@ export function ChatConversation({
       </Messages>
       <div>
         <Composer
+          multiline
           value={draft}
           onChange={onDraftChange}
           onCompositionStart={onCompositionStart}
