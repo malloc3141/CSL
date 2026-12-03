@@ -22,7 +22,7 @@ type Spot = { side: Side; align?: "end" };
 type Box = { x: number; y: number; w: number; h: number };
 type Size = { w: number; h: number };
 
-// Placed in this order, so an earlier part gets the better place; numbered in reading order (`n`).
+// Numbered in reading order (`n`); each note tries its part's spots in turn.
 const PARTS = [
   { part: "end", n: 6, title: "guideEndTitle", body: "guideEnd",
     spots: [{ side: "left" }, { side: "below", align: "end" }] },
@@ -39,6 +39,14 @@ const PARTS = [
 ] as const satisfies readonly { part: string; n: number; title: string; body: string; spots: readonly Spot[] }[];
 
 type Part = (typeof PARTS)[number]["part"];
+
+// The notes are placed in one of these orders, so an earlier part gets the better place: the first order that
+// leaves every note beside its part. The participants' note has the least room (right of a narrow column, under
+// the controls' note), so the second order places it before the controls'.
+const ORDERS: readonly (readonly Part[])[] = [
+  ["end", "controls", "participants", "input", "messages", "panel"],
+  ["end", "participants", "controls", "input", "messages", "panel"],
+];
 // "apart": no free place beside the part; the note is elsewhere, numbered like a badge on the part.
 type Note = { x: number; y: number; side: Side | "apart"; arrow: number };
 // A soft hole (the empty message list) is shown clear, but notes may lie on it: there is nothing to hide.
@@ -52,7 +60,8 @@ type Layout = {
   listTop: number;
 };
 
-// End discussion's note is one line, left of the button in the page's top bar, so that it ends above the controls.
+// End discussion's note is one low line, left of the button within the page's top bar, so that it ends above the
+// controls and the panel (also when the panel starts left of the button).
 const ONE_LINE: Part = "end";
 
 const NARROW = 760; // the page's own stacked layout: no room for notes beside the parts
@@ -66,6 +75,7 @@ const CLEAR = 10; // between a note and a part it is not about, so that it does 
 const ARROW = 14; // a note overlaps its part by at least twice this along its side, so the arrow points at it
 const STEP = 8; // how far a note moves at a time while looking for a free place beside its part
 const APART_STEP = 16; // the same, for a note that goes anywhere on the screen
+const MESSAGE_CHOICES = 6; // messages tried in turn as the one standing for the discussion
 
 const union = (a: Box, b: Box): Box => {
   const x = Math.min(a.x, b.x);
@@ -81,34 +91,38 @@ const boxOf = (element: Element): Box => {
   return { x: Math.round(rect.x), y: Math.round(rect.y), w: Math.round(rect.width), h: Math.round(rect.height) };
 };
 
-// One message stands for the discussion: one fully in view near the middle of the list, preferably one with an
-// "understanding changed" note under it. With no message yet, the empty list itself (`soft`).
-function messageElement(): { elements: Element[]; soft?: true } {
+// One message stands for the discussion, among those fully in view. The choices, best first: one with an
+// "understanding changed" note under it near the middle of the list, else the one nearest the middle; then the
+// others, those with such a note first (the guide's note on the messages is about it), nearest the middle first.
+// With no message yet, the empty list itself (`soft`). Always at least one choice.
+function messageChoices(): Hole[][] {
   const log = document.querySelector('[data-guide="messages"]');
-  if (!log) return { elements: [] };
+  if (!log) return [[]];
   const area = log.getBoundingClientRect();
   const middle = area.top + area.height / 2;
   const shown = [...log.querySelectorAll('[data-guide="message"]')]
     .map((line) => line.firstElementChild ?? line) // the bubble and its notes, not the whole row
-    .filter((element) => {
-      const rect = element.getBoundingClientRect();
-      return rect.height > 0 && rect.top >= area.top && rect.bottom <= area.bottom;
-    });
-  if (shown.length === 0) return { elements: [log], soft: true };
-  const distance = (element: Element) => {
-    const rect = element.getBoundingClientRect();
-    return Math.abs(rect.top + rect.height / 2 - middle);
-  };
-  const nearest = (elements: Element[]) =>
-    elements.reduce((best, element) => (distance(element) < distance(best) ? element : best));
-  const withNote = shown.filter((element) => element.querySelector("button") && distance(element) < area.height / 4);
-  return { elements: [nearest(withNote.length > 0 ? withNote : shown)] };
+    .map((element) => ({ element, rect: element.getBoundingClientRect() }))
+    .filter(({ rect }) => rect.height > 0 && rect.top >= area.top && rect.bottom <= area.bottom);
+  if (shown.length === 0) return [holesAround("messages", [log], true)];
+  const ranked = shown
+    .map(({ element, rect }) => ({
+      element,
+      distance: Math.abs(rect.top + rect.height / 2 - middle),
+      noted: element.querySelector("button") !== null,
+    }))
+    .sort((a, b) => a.distance - b.distance);
+  const first = ranked.find(({ noted, distance }) => noted && distance < area.height / 4) ?? ranked[0];
+  const rest = ranked.filter((choice) => choice !== first).sort((a, b) => Number(b.noted) - Number(a.noted));
+  return [first, ...rest].slice(0, MESSAGE_CHOICES).map(({ element }) => holesAround("messages", [element]));
 }
 
-// The clear areas of a part: its visible elements, one area per row.
-function holesOf(part: Part): Hole[] {
-  const { elements, soft } =
-    part === "messages" ? messageElement() : { elements: [...document.querySelectorAll(`[data-guide="${part}"]`)] };
+// The clear areas of a part other than the messages: its visible elements.
+const holesOf = (part: Exclude<Part, "messages">) =>
+  holesAround(part, [...document.querySelectorAll(`[data-guide="${part}"]`)]);
+
+// The clear areas around `elements`, one per row.
+function holesAround(part: Part, elements: Element[], soft?: true): Hole[] {
   const rows: Box[] = [];
   for (const box of elements.map(boxOf).filter((b) => b.w > 0 && b.h > 0).sort((a, b) => a.y - b.y || a.x - b.x)) {
     const row = rows.findIndex((r) => box.y < r.y + r.h && r.y < box.y + box.h);
@@ -176,13 +190,37 @@ function startButton(): Box | null {
   return box.w > 0 && box.h > 0 ? box : null;
 }
 
-function layOut(view: Size, sizes: Partial<Record<Part, Size>>, startSize: Size | null): Layout {
-  const holes = PARTS.flatMap(({ part }) => holesOf(part));
+// What the layout depends on besides the parts: the screen, the notes' sizes, and "Resume discussion" with its note.
+type Measured = { view: Size; sizes: Partial<Record<Part, Size>>; button: Box | null; startSize: Size | null };
+
+function layOut(measured: Measured): Layout {
+  const holes = PARTS.flatMap(({ part }) => (part === "messages" ? [] : holesOf(part)));
+  const choices = messageChoices();
+  // The best message, in the first order, that leaves every note beside its part; failing that, the best message in
+  // the first order, with some notes apart or a list.
+  for (const message of choices) {
+    for (const order of ORDERS) {
+      const layout = place(measured, [...holes, ...message], order, true);
+      if (layout) return layout;
+    }
+  }
+  return place(measured, [...holes, ...choices[0]], ORDERS[0], false);
+}
+
+// The notes for the clear areas `holes`, placing the parts in `order`. `besideOnly`: null as soon as a note has no
+// free place beside its part.
+function place(measured: Measured, holes: Hole[], order: readonly Part[], besideOnly: true): Layout | null;
+function place(measured: Measured, holes: Hole[], order: readonly Part[], besideOnly: false): Layout;
+function place(
+  { view, sizes, button, startSize }: Measured,
+  holes: Hole[],
+  order: readonly Part[],
+  besideOnly: boolean,
+): Layout | null {
   const taken: Box[] = [];
   // First the way on: the note under "Resume discussion" (or over it), even where nothing else fits. It may lie
   // on the controls, which the button is part of, but not on any other part.
   let start: Layout["start"] = null;
-  const button = startButton();
   if (button && startSize) {
     const target = { x: button.x - PAD, y: button.y - PAD, w: button.w + 2 * PAD, h: button.h + 2 * PAD };
     const free = (box: Box) =>
@@ -204,7 +242,8 @@ function layOut(view: Size, sizes: Partial<Record<Part, Size>>, startSize: Size 
   const notes: Layout["notes"] = {};
   let apart = 0;
   let crowded = view.w <= NARROW;
-  for (const { part, spots } of crowded ? [] : PARTS) {
+  for (const part of crowded ? [] : order) {
+    const spots: readonly Spot[] = PARTS.find((p) => p.part === part)?.spots ?? [];
     const own = holes.filter((hole) => hole.part === part).map((hole) => hole.box);
     const size = sizes[part];
     if (own.length === 0 || !size) continue;
@@ -221,9 +260,9 @@ function layOut(view: Size, sizes: Partial<Record<Part, Size>>, startSize: Size 
         break;
       }
     }
-    // No place beside the part: the free place nearest it, taken now, before later parts fill the screen
-    // (End discussion, in the top bar above the panel, has none beside it).
+    // No place beside the part: the free place nearest it, taken now, before later parts fill the screen.
     if (!note) {
+      if (besideOnly) return null;
       const at = nearestFree(target, size, view, (box) => free(box, true));
       if (!at || ++apart > MOST_APART) {
         crowded = true;
@@ -394,7 +433,8 @@ const NoteBox = styled.div<{ $side: Note["side"] | null; $oneLine?: boolean; $st
     $oneLine &&
     css`
       max-width: min(560px, calc(100vw - ${2 * EDGE}px));
-      padding: 8px 12px;
+      padding: 5px 12px;
+      line-height: 20px;
       b { display: inline; margin: 0 8px 0 0; }
     `}
 
@@ -480,7 +520,7 @@ export function ClassroomGuide({ open, first, onClose }: ClassroomGuideProps) {
       const note = startNote.current;
       const startSize = note ? { w: note.offsetWidth, h: note.offsetHeight } : null;
       const view = { w: document.documentElement.clientWidth, h: window.innerHeight };
-      const next = layOut(view, sizes, startSize);
+      const next = layOut({ view, sizes, button: startButton(), startSize });
       const key = JSON.stringify(next);
       if (key !== last) {
         last = key;
