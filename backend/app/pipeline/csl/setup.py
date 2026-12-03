@@ -1,4 +1,4 @@
-"""Learner-led setup and initial peer models for csl-init."""
+"""Learner-led setup chat (init_turn: csl and csl-init) and the initial peer models of csl-init (build_classroom)."""
 from __future__ import annotations
 
 from ...llm import extract_json, get_llm

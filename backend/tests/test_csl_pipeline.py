@@ -7,7 +7,7 @@ import pytest
 
 from app import llm as llm_module
 from app.orchestrator import SessionRegistry
-from app.pipeline.csl import CslPipeline
+from app.pipeline.csl import CslInitPipeline, CslPipeline, CslShortenPipeline, knowledge, setup
 from app.pipeline.csl.prompting import STRIDE, build_messages, cache_breakpoints
 from app.protocol import Message
 from helpers import Client
@@ -40,8 +40,8 @@ class FakeLLM:
             yield chunk
 
     async def complete(self, messages, **kwargs):
-        if isinstance(messages[0]["content"], str):  # the setup chat's closing message (baseline, plain strings)
-            return json.dumps({"message": "교실을 준비할게요.", "done": True})
+        if isinstance(messages[0]["content"], str):  # the setup chat's one question (setup.py, plain strings)
+            return json.dumps({"topic_settled": True, "done": False, "message": "왜 그렇다고 생각하세요?"})
         self.discussion_calls.append(messages)
         if _role(messages) == EXTRACTOR:
             return SITUATION
@@ -99,9 +99,12 @@ async def test_csl_discussion_flow_and_cache_layout(settings, store, fake_llm):
         runner = registry.create("계절", "ko")
         s = runner.session
         c = Client(runner)
-        for reply in ("기울어져서요", "햇빛을 더 받아서요"):
-            await c.until("message.completed", lambda d: d["message"]["role"] == "system")
-            c.send("init.reply", text=reply)
+        # csl opens with the setup chat of setup.py: one question, and the learner's answer ends it.
+        question = (await c.until("message.completed", lambda d: d["message"]["role"] == "system"))["message"]
+        assert question["text"] == "왜 그렇다고 생각하세요?"
+        c.send("init.reply", text="기울어져서요")
+        handoff = (await c.until("message.completed", lambda d: d["message"]["role"] == "system"))["message"]
+        assert handoff["text"] == setup.HANDOFF["ko"]
         await c.until("classroom.ready")
         c.send("discussion.start")
         await c.until("user.invited")
@@ -379,3 +382,23 @@ async def test_v3_tracks_contributions_after_the_opening(speakers, invite, track
     monkeypatch.setattr(knowledge, "update_states", track)
     assert await CslInitPipeline().update_states(session, latest) == []
     assert track.await_count == int(tracks)
+
+
+async def test_csl_shares_the_setup_chat_of_csl_init_and_csl_shorten_keeps_its_own(monkeypatch):
+    """Only the setup chat moved into csl (2026-12-04); csl-init keeps its own classroom and discussion."""
+    calls = []
+
+    async def shared(session, out):
+        calls.append("setup")
+
+    async def strict(session, out, *, shorten=False):
+        calls.append(("knowledge", shorten))
+
+    monkeypatch.setattr(setup, "init_turn", shared)
+    monkeypatch.setattr(knowledge, "init_turn", strict)
+    session = make_session([])
+    for pipeline in (CslPipeline(), CslInitPipeline(), CslShortenPipeline()):
+        await pipeline.init_turn(session, Sink())
+    assert calls == ["setup", "setup", ("knowledge", True)]
+    assert CslPipeline.build_classroom is not CslInitPipeline.build_classroom
+    assert CslPipeline.select_speaker is not CslInitPipeline.select_speaker
