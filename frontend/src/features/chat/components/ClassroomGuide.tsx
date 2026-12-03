@@ -240,11 +240,15 @@ const Dialog = styled.dialog`
   &::backdrop { background: transparent; } /* the shade below dims the page, all but the clear parts */
 `;
 
+// The highlight: a yellow ring with a soft glow around each clear part. The notes are dark, so that a part and the
+// note about it never look alike; a note's title has the ring's yellow.
 const Shade = styled.svg`
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
+  .glow { fill: none; stroke: ${({ theme }) => theme.colors.YELLOW[300]}; stroke-opacity: 0.35; stroke-width: 10px; }
+  .ring { fill: none; stroke: ${({ theme }) => theme.colors.YELLOW[300]}; stroke-width: 3px; }
 `;
 
 // Over the page's own top bar: the title and the button that closes the guide.
@@ -315,8 +319,8 @@ const Marker = styled.span`
   width: 20px;
   height: 20px;
   border-radius: 50%;
-  background: ${({ theme }) => theme.colors.SLATE[600]};
-  color: ${({ theme }) => theme.colors.WHITE};
+  background: ${({ theme }) => theme.colors.YELLOW[300]};
+  color: ${({ theme }) => theme.colors.GRAY[900]};
   font-size: 12px;
   font-weight: 700;
 `;
@@ -324,7 +328,7 @@ const Marker = styled.span`
 // A part's number on its top left corner, when its note is not beside it.
 const Badge = styled(Marker)`
   position: absolute;
-  box-shadow: 0 0 0 2px ${({ theme }) => theme.colors.WHITE};
+  box-shadow: 0 0 0 2px ${({ theme }) => theme.colors.SLATE[700]};
   transform: translate(-50%, -50%);
 `;
 
@@ -339,13 +343,21 @@ const NoteBox = styled.div<{ $side: Note["side"] | null }>`
   max-width: min(232px, calc(100vw - ${2 * EDGE}px));
   padding: 10px 12px;
   border-radius: ${({ theme }) => theme.round.sm};
-  background: ${({ theme }) => theme.colors.WHITE};
-  box-shadow: 0 6px 24px rgb(0 0 0 / 28%);
+  background: ${({ theme }) => theme.colors.SLATE[700]};
+  box-shadow: 0 6px 24px rgb(0 0 0 / 35%);
+  color: ${({ theme }) => theme.colors.WHITE};
   font-size: 13px;
   line-height: 1.45;
   visibility: ${({ $side }) => ($side ? "visible" : "hidden")};
 
-  b { display: flex; align-items: center; gap: 6px; margin-bottom: 2px; font-size: 14px; }
+  b {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 2px;
+    color: ${({ theme }) => theme.colors.YELLOW[300]};
+    font-size: 14px;
+  }
 
   &::before {
     content: "";
@@ -446,17 +458,10 @@ export function ClassroomGuide({ open, paused, onClose }: ClassroomGuideProps) {
         </defs>
         <rect width="100%" height="100%" fill="rgb(15 23 42 / 62%)" mask="url(#csl-guide-clear)" />
         {shown?.holes.map(({ part, box }) => (
-          <rect
-            key={`${part}-${box.x}-${box.y}`}
-            x={box.x}
-            y={box.y}
-            width={box.w}
-            height={box.h}
-            rx={10}
-            fill="none"
-            stroke="white"
-            strokeWidth={2}
-          />
+          <g key={`${part}-${box.x}-${box.y}`}>
+            <rect className="glow" x={box.x} y={box.y} width={box.w} height={box.h} rx={10} />
+            <rect className="ring" x={box.x} y={box.y} width={box.w} height={box.h} rx={10} />
+          </g>
         ))}
       </Shade>
       <Bar ref={bar}>
