@@ -24,11 +24,28 @@ class Wire(BaseModel):
 
 
 Phase = Literal["init", "building", "ready", "discussion", "ended"]
-Status = Literal["running", "paused", "waiting_user"]
+# awaiting_message: the discussion was reopened after the agents had ended it (session.reopen); nothing more
+# happens until the learner sends a message.
+Status = Literal["running", "paused", "waiting_user", "awaiting_message"]
 Role = Literal["system", "tutor", "peer", "user"]
 Channel = Literal["init", "discussion"]
 Accuracy = Literal["correct", "partial", "incorrect"]
 Language = Literal["ko", "en"]
+# Usage-log events only the browser can see, sent with the "log.event" command. The server logs the
+# rest itself. Every event and its payload keys: docs/USAGE_LOG.md.
+ClientUsageEvent = Literal[
+    "tab_hidden",
+    "tab_visible",
+    "ks_panel_opened",
+    "ks_panel_peer_switched",
+    "ks_panel_closed",
+    "input_started",
+    "input_abandoned",
+    "socket_reconnect",
+    "pre_survey",
+    "post_survey",
+    "post_survey_skipped",
+]
 
 # Exported as named TypeScript aliases by scripts/gen_ts.py.
 NAMED_TYPES = {
@@ -38,6 +55,7 @@ NAMED_TYPES = {
     "Channel": Channel,
     "Accuracy": Accuracy,
     "Language": Language,
+    "ClientUsageEvent": ClientUsageEvent,
 }
 
 
@@ -159,6 +177,11 @@ class SessionSnapshot(Wire):
     # Set while the tutor is waiting for the learner's explanation.
     invited_turn_id: Optional[str] = None
     turn_limit: int
+    # How many times the ended discussion was opened again (session.reopen); 0 if never. Each end of the
+    # discussion is one round of the post-discussion survey: round = reopens at that end.
+    reopens: int = 0
+    # Number of discussion messages when it was last reopened; None if never.
+    reopened_at_turn: Optional[int] = None
     last_seq: int = 0
     created_at: float
 
@@ -169,8 +192,11 @@ class SessionSnapshot(Wire):
 class PhaseChanged(Wire):
     phase: Phase
     language: Optional[Language] = None
-    # "completed" | "turn_limit" | "user" when phase == "ended"
+    # "completed" | "turn_limit" | "user" when phase == "ended"; "reopened" when an ended discussion is opened again
     reason: Optional[str] = None
+    # Current values, sent with phase == "discussion" (a reopen raises the limit and counts up).
+    turn_limit: Optional[int] = None
+    reopens: Optional[int] = None
 
 
 class StatusChanged(Wire):
@@ -266,6 +292,19 @@ class UiEvent(Wire):
     data: dict[str, Any] = {}
 
 
+class LogEvent(Wire):
+    """One usage-log event from the browser (docs/USAGE_LOG.md). Stored in `usage_events` and nothing
+    else: it never reaches the session, is never answered, and an invalid one is dropped without an
+    error event, so logging can never get in the learner's way."""
+
+    event_type: ClientUsageEvent
+    payload: dict[str, Any] = {}
+    # Seconds since the epoch on the browser's clock.
+    client_ts: Optional[float] = None
+    # The latest discussion turn the browser had shown (its message count); None: the server's count.
+    turn_index: Optional[int] = Field(default=None, ge=0, le=1_000_000)
+
+
 CLIENT_COMMANDS: dict[str, type[Wire]] = {
     "init.reply": TextInput,
     "init.finish": Empty,
@@ -276,7 +315,10 @@ CLIENT_COMMANDS: dict[str, type[Wire]] = {
     "control.step": Empty,
     "control.set_pace": SetPace,
     "session.end": Empty,
+    # Open an ended discussion again (ignored in any other phase).
+    "session.reopen": Empty,
     "ui.event": UiEvent,
+    "log.event": LogEvent,
     "ping": Empty,
 }
 

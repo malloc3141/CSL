@@ -55,6 +55,9 @@ class Session:
         self.states: dict[str, list[StateVersion]] = {}
         self.active_turn: Optional[ActiveTurn] = None
         self.invited_turn_id: Optional[str] = None
+        # Times the ended discussion was opened again, and the discussion length when it last was.
+        self.reopens = 0
+        self.reopened_at_turn: Optional[int] = None
         self.created_at = time.time()
         self.seq = 0
         # Private to the pipeline. Must stay JSON-serializable: it is persisted
@@ -123,6 +126,8 @@ class Session:
             active_turn=self.active_turn,
             invited_turn_id=self.invited_turn_id,
             turn_limit=self.turn_limit,
+            reopens=self.reopens,
+            reopened_at_turn=self.reopened_at_turn,
             last_seq=self.seq,
             created_at=self.created_at,
         )
@@ -149,6 +154,8 @@ class Session:
         s.messages = snap.messages
         s.states = snap.states
         s.invited_turn_id = snap.invited_turn_id
+        s.reopens = snap.reopens
+        s.reopened_at_turn = snap.reopened_at_turn
         s.created_at = snap.created_at
         s.seq = snap.last_seq
         s.scratch = payload.get("scratch") or {}

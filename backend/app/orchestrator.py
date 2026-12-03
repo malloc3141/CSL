@@ -14,13 +14,22 @@ How a discussion turn works
 A learner message at any time throws the unfinished turn away (turn.cancelled
 if it was already visible), is committed, and the agents respond to it.
 Pausing never cuts a visible message short; it only keeps the gate closed.
+
+Usage log
+---------
+`SessionRunner.track` appends to the usage log of the user study
+(docs/USAGE_LOG.md). It only records what happens; nothing in the session
+depends on it, and it never raises.
 """
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 from typing import Any, Optional
+
+from pydantic import ValidationError
 
 from .config import Settings
 from .pipeline import SESSION_PIPELINES, make_pipeline
@@ -33,6 +42,7 @@ from .protocol import (
     ErrorEvent,
     KnowledgeState,
     Language,
+    LogEvent,
     Message,
     MessageCompleted,
     MessageDelta,
@@ -57,6 +67,8 @@ log = logging.getLogger("csl.orchestrator")
 GUIDE_NAME = {"ko": "가이드", "en": "Guide"}
 USER_NAME = {"ko": "나", "en": "You"}
 INTERRUPTING = {"user.message", "session.end"}
+# A browser usage event whose payload is larger than this (as JSON) is stored without it.
+MAX_USAGE_PAYLOAD_CHARS = 16_000
 
 
 class Connection:
@@ -64,6 +76,8 @@ class Connection:
 
     def __init__(self) -> None:
         self.queue: asyncio.Queue[Optional[dict[str, Any]]] = asyncio.Queue(maxsize=2000)
+        # WebSocket close code, when the client went away (usage log only).
+        self.close_code: Optional[int] = None
 
     def push(self, envelope: dict[str, Any]) -> bool:
         try:
@@ -132,10 +146,15 @@ class _TurnSink:
         self.turn = turn
         self.text = ""
         self.opened = False
+        # Usage log: when the first text arrived and when the turn became visible.
+        self.first_text_at: Optional[float] = None
+        self.opened_at: Optional[float] = None
 
     async def write(self, text: str) -> None:
         if not text:
             return
+        if self.first_text_at is None:
+            self.first_text_at = time.time()
         self.text += text
         if self.opened:
             self.turn.text = self.text
@@ -145,6 +164,7 @@ class _TurnSink:
         if self.opened:
             return
         self.opened = True
+        self.opened_at = time.time()
         self.runner.session.active_turn = self.turn
         self.runner.emit("turn.started", self.turn)
         if self.text:
@@ -173,6 +193,18 @@ class SessionRunner:
         self._error_hold = False
         self._auto_paused = False
         session.log = lambda type_, data: self.emit(type_, data, broadcast=False)
+        # Usage log (docs/USAGE_LOG.md). The learner's nickname, set by the registry.
+        self.nickname: Optional[str] = None
+        self._left_task: Optional[asyncio.Task] = None
+        self._left_at: Optional[float] = None  # when the logged "left" disconnect happened
+        self._gate_opened_at: Optional[float] = None  # wall time the last gate opened
+        # Usage log only, never read by the gate itself: the wall time since which the gate has stood open, for
+        # turn_generation.gate_open_at (see _note_gate_change). None: it opens when the reading gap runs out.
+        self._gate_open_since: Optional[float] = None
+        self._step_credit_at: Optional[float] = None
+        self._invited_at: Optional[float] = None
+        self._paused_at: Optional[float] = None
+        self._stopped = False
 
     # ------------------------------------------------------------------ lifecycle / io
 
@@ -180,6 +212,10 @@ class SessionRunner:
         self.task = asyncio.create_task(self._run(), name=f"session-{self.session.id}")
 
     async def stop(self) -> None:
+        self._stopped = True
+        if self._left_task and not self._left_task.done():
+            self._left_task.cancel()
+            await asyncio.gather(self._left_task, return_exceptions=True)
         if self.task and not self.task.done():
             self.task.cancel()
             try:
@@ -216,6 +252,12 @@ class SessionRunner:
         self.emit("client.connected", {"connections": len(self.connections)}, broadcast=False)
         if self._auto_paused:
             self.inbox.put_nowait(("_auto_resume", None))
+        if self._left_task is not None:
+            self._left_task.cancel()  # back within the grace period: not "left"
+            self._left_task = None
+        if self._left_at is not None:
+            self.track("session_resumed", {"away_s": round(time.time() - self._left_at, 3), "phase": self.session.phase})
+            self._left_at = None
 
     def detach(self, conn: Connection) -> None:
         self.connections.discard(conn)
@@ -224,6 +266,69 @@ class SessionRunner:
         if not self.connections:
             # Nobody is watching: stop spending tokens.
             self.inbox.put_nowait(("_auto_pause", None))
+            if (
+                not self._stopped
+                and self.session.phase != "ended"
+                and self._left_task is None
+                and self._left_at is None
+            ):
+                self._left_task = asyncio.create_task(
+                    self._log_left(time.time(), self.session.turn_count, conn.close_code),
+                    name=f"session-left-{self.session.id}",
+                )
+
+    # ------------------------------------------------------------------ usage log
+
+    def track(
+        self,
+        event_type: str,
+        payload: Optional[dict[str, Any]] = None,
+        *,
+        client_ts: Optional[float] = None,
+        turn_index: Optional[int] = None,
+    ) -> None:
+        """Append one event to the usage log (docs/USAGE_LOG.md). Never raises."""
+        try:
+            s = self.session
+            self.store.log_usage(
+                s.id, self.nickname, event_type, payload or {}, client_ts, time.time(),
+                s.turn_count if turn_index is None else turn_index,
+            )
+        except Exception as exc:  # logging must never disturb the session
+            log.warning("session %s: usage event %s not logged: %r", self.session.id, event_type, exc)
+
+    def track_client(self, data: Any) -> None:
+        """A `log.event` from the browser. Invalid ones are dropped without telling the client."""
+        try:
+            event = LogEvent.model_validate(data if isinstance(data, dict) else {})
+        except ValidationError as exc:
+            log.info("session %s: usage event dropped: %s", self.session.id, exc.errors()[:1])
+            return
+        payload = event.payload
+        try:
+            if len(json.dumps(payload, ensure_ascii=False, default=str)) > MAX_USAGE_PAYLOAD_CHARS:
+                payload = {"truncated": True}
+        except Exception:
+            payload = {"unserializable": True}
+        self.track(event.event_type, payload, client_ts=event.client_ts, turn_index=event.turn_index)
+
+    async def _log_left(self, disconnected_at: float, turn_index: int, close_code: Optional[int]) -> None:
+        await asyncio.sleep(self.settings.usage_left_grace_seconds)
+        self._left_task = None
+        if self.connections or self.session.phase == "ended":
+            return
+        self._left_at = disconnected_at
+        self.track(
+            "session_end",
+            {
+                "reason": "left",
+                "end_reason": None,
+                "phase": self.session.phase,
+                "disconnected_at": disconnected_at,
+                "close_code": close_code,
+            },
+            turn_index=turn_index,
+        )
 
     def submit(self, type_: str, data: Wire) -> None:
         """Queue a validated client command."""
@@ -239,37 +344,101 @@ class SessionRunner:
 
     def _set_phase(self, phase: Phase, reason: Optional[str] = None) -> None:
         s = self.session
+        before = s.phase
         s.phase = phase
         if phase == "discussion":
             s.status = "running"
             self._open_gate_now()
         if phase == "ended":
+            if s.invited_turn_id:
+                self._track_invite_skipped("end")  # usage log: the discussion ended while the tutor waited
             s.active_turn = None
             s.invited_turn_id = None
-        self.emit("phase.changed", PhaseChanged(phase=phase, reason=reason, language=s.language))
+        self.emit(
+            "phase.changed",
+            PhaseChanged(
+                phase=phase, reason=reason, language=s.language, turn_limit=s.turn_limit, reopens=s.reopens
+            ),
+        )
         if phase == "discussion":
             self.emit("status.changed", StatusChanged(status=s.status))
         self._save()
+        self.track(
+            "phase_changed",
+            {"from": before, "to": phase, "reason": reason, "speed": s.pace.speed, "auto": s.pace.auto},
+        )
+        if phase == "ended":
+            self.track(
+                "session_end",
+                {
+                    "reason": "completed" if reason in ("completed", "turn_limit") else "user_ended",
+                    "end_reason": reason,
+                    "phase": before,
+                },
+            )
 
-    def _set_status(self, status: Status) -> None:
+    def _set_status(self, status: Status, cause: Optional[str] = None) -> None:
+        """`cause` is for the usage log only (why the discussion paused or went on)."""
         s = self.session
         if s.status == status:
             return
+        before = s.status
         s.status = status
         self.emit("status.changed", StatusChanged(status=status))
         self._wake.set()
         self._save()
+        self._note_gate_change(before, s.pace.auto, s.pace.speed)
+        now = time.time()
+        if status == "paused":
+            self._paused_at = now
+            self.track("paused", {"cause": cause, "from": before})
+        elif before == "paused":
+            paused_s = round(now - self._paused_at, 3) if self._paused_at is not None else None
+            self._paused_at = None
+            self.track("resumed", {"cause": cause, "to": status, "paused_s": paused_s})
+
+    def _gate_deadline(self, status: Status, auto: bool, speed: float) -> Optional[float]:
+        """Loop time from which the gate stands open with this status and pace; None while it cannot open."""
+        if status != "running" or not auto:
+            return None
+        return self._gate_from + self._gate_base / max(speed, 0.01)
+
+    def _note_gate_change(self, status: Status, auto: bool, speed: float) -> None:
+        """Usage log only. The status or pace just changed from (status, auto, speed): keep `_gate_open_since`
+        as the time since which the gate has stood open, so that gate_open_at is neither before a change that
+        let the gate open (a resume, auto-advance switched on, a faster speed) nor moved by a change while it
+        already stood open. Matters when the change lands before the next turn reaches _wait_gate."""
+        try:
+            if self._step_credit:
+                return  # a pending "next" opens the gate whatever the status or pace
+            s = self.session
+            now_loop = asyncio.get_running_loop().time()
+            before = self._gate_deadline(status, auto, speed)
+            after = self._gate_deadline(s.status, s.pace.auto, s.pace.speed)
+            was_open = before is not None and before <= now_loop
+            is_open = after is not None and after <= now_loop
+            if not is_open:
+                self._gate_open_since = None
+            elif not was_open:
+                self._gate_open_since = time.time()  # this change let it open
+            elif self._gate_open_since is None and self._gate_from and before is not None:
+                self._gate_open_since = time.time() - (now_loop - before)  # open since the gap ran out
+        except Exception as exc:  # logging must never disturb the session
+            log.warning("session %s: gate time not noted: %r", self.session.id, exc)
 
     def _open_gate_now(self) -> None:
         """Let the next turn appear without a reading gap."""
         self._gate_from = asyncio.get_running_loop().time()
         self._gate_base = 0.0
+        self._gate_open_since = None
         if not self.session.pace.auto:
             self._step_credit = True
+            self._step_credit_at = time.time()
         self._wake.set()
 
     def _error(self, code: str, message: str, *, recoverable: bool = True) -> None:
         self.emit("error", ErrorEvent(code=code, message=message, recoverable=recoverable))
+        self.track("error", {"code": code, "message": message, "recoverable": recoverable, "source": "session"})
 
     def _report_failure(self, exc: BaseException, what: str) -> None:
         log.error("session %s: %s failed: %r", self.session.id, what, exc, exc_info=exc)
@@ -314,6 +483,19 @@ class SessionRunner:
         if s.active_turn and s.active_turn.turn_id == message_id:
             s.active_turn = None
         self.emit("message.completed", MessageCompleted(message=message))
+        if channel == "discussion":
+            self.track(
+                "turn_displayed",
+                {
+                    "message_id": message.id,
+                    "turn_number": message.turn_number,
+                    "speaker_id": speaker_id,
+                    "speaker_name": speaker_name,
+                    "role": role,
+                    "chars": len(text),
+                },
+                turn_index=message.turn_number,
+            )
         return message
 
     def _discard(self, sink: Optional[_TurnSink], reason: str) -> None:
@@ -355,6 +537,7 @@ class SessionRunner:
     async def _handle_common(self, ctype: str, data: Any) -> None:
         s = self.session
         if ctype == "control.set_pace":
+            before = s.pace
             pace = s.pace.model_copy()
             if data.auto is not None:
                 pace.auto = data.auto
@@ -364,13 +547,47 @@ class SessionRunner:
             self.emit("pace.changed", PaceChanged(pace=pace))
             self._wake.set()
             self._save()
+            self._note_gate_change(s.status, before.auto, before.speed)
+            if pace.speed != before.speed:
+                self.track("speed_changed", {"from": before.speed, "to": pace.speed, "auto": pace.auto})
+            if pace.auto != before.auto:
+                self.track("auto_advance_changed", {"from": before.auto, "to": pace.auto, "speed": pace.speed})
         elif ctype == "session.end":
             if s.phase != "ended":
                 self._set_phase("ended", "user")
+        elif ctype == "session.reopen":
+            # Only a discussion can be reopened: not a session ended (from /dev) before its classroom existed.
+            if s.phase == "ended" and s.participants:
+                self._reopen()
         elif ctype in ("ui.event", "_auto_pause", "_auto_resume"):
             pass  # ui.event is only logged (in submit)
         else:
             self._error("invalid_command", f"'{ctype}' is not valid in phase '{s.phase}'.")
+
+    def _reopen(self) -> None:
+        """Open an ended discussion again. It goes on where it stopped, with room for up to MAX_TURNS more
+        messages (the limit becomes the current length + MAX_TURNS, never lower). If the agents had ended it
+        themselves, they would end it again at once: _agent_turn then holds it (status awaiting_message) until
+        the learner writes."""
+        s = self.session
+        previous_limit = s.turn_limit
+        s.reopens += 1
+        s.reopened_at_turn = s.turn_count
+        s.turn_limit = max(s.turn_limit, s.turn_count + self.settings.max_turns)
+        self._error_hold = False
+        self._auto_paused = False
+        self._step_credit = False
+        self._step_credit_at = None
+        self.track(
+            "session_reopened",
+            {"reopens": s.reopens, "turn_limit": s.turn_limit, "previous_turn_limit": previous_limit},
+        )
+        if s.status == "paused":
+            # _set_phase sets the status to running without _set_status: log the end of the pause here.
+            paused_s = round(time.time() - self._paused_at, 3) if self._paused_at is not None else None
+            self._paused_at = None
+            self.track("resumed", {"cause": "reopen", "to": "running", "paused_s": paused_s})
+        self._set_phase("discussion", "reopened")
 
     # ------------------------------------------------------------------ main loop
 
@@ -453,6 +670,16 @@ class SessionRunner:
             speaker_name=turn.speaker_name, text=text,
         )
         self._save()
+        if getattr(result, "topic_rejected", False):
+            replies = [m for m in s.init_transcript if m.role == "user"]
+            self.track(
+                "topic_rejected",
+                {
+                    "input": replies[-1].text if replies else s.topic,
+                    "guide_message": text,
+                    "reply_count": len(replies),
+                },
+            )
         return bool(result.done)
 
     # ------------------------------------------------------------------ classroom
@@ -536,7 +763,7 @@ class SessionRunner:
                         turn_task = None
                     self._set_phase("ended", "turn_limit")
                     break
-                if turn_task is None and s.status != "waiting_user" and not self._error_hold:
+                if turn_task is None and s.status not in ("waiting_user", "awaiting_message") and not self._error_hold:
                     turn_task = asyncio.create_task(self._agent_turn())
                 if get_task is None:
                     get_task = asyncio.create_task(self.inbox.get())
@@ -572,51 +799,113 @@ class SessionRunner:
             await self._on_user_message(data)
         elif ctype == "control.pause":
             self._auto_paused = False
-            self._set_status("paused" if s.status == "running" else s.status)
+            self._set_status("paused" if s.status == "running" else s.status, "user")
         elif ctype == "_auto_pause":
             # The last client left. Resume by itself when one comes back.
             if not self.connections and s.status == "running":
                 self._auto_paused = True
-                self._set_status("paused")
+                self._set_status("paused", "disconnect")
         elif ctype == "_auto_resume":
             if self._auto_paused and s.status == "paused":
-                self._set_status("running")
+                self._set_status("running", "reconnect")
             self._auto_paused = False
         elif ctype == "control.resume":
+            if s.status == "awaiting_message":
+                return  # nothing to resume: the discussion goes on with the learner's message
             self._error_hold = False
             self._auto_paused = False
+            if self._step_credit and self._step_credit_at is None:
+                self._step_credit_at = time.time()  # usage log: a "next" left over from a failed attempt
             if s.status == "waiting_user":
+                self._track_invite_skipped("skip")
                 s.invited_turn_id = None
                 self._open_gate_now()
-            self._set_status("running")
+            self._set_status("running", "user")
             self._wake.set()
         elif ctype == "control.step":
             self._error_hold = False
+            self.track("step_requested", {"status": s.status})
+            if s.status == "awaiting_message":
+                return  # the agents have nothing to add until the learner writes
             if s.status == "waiting_user":
+                self._track_invite_skipped("next")
                 s.invited_turn_id = None
-                self._set_status("running" if s.pace.auto else "paused")
+                self._set_status("running" if s.pace.auto else "paused", "step")
+            # Usage log: if the reading gap had already run out, the learner was waiting since then.
+            self._note_gate_change(s.status, s.pace.auto, s.pace.speed)
+            if not self._step_credit or self._step_credit_at is None:
+                self._step_credit_at = time.time()  # usage log: a second press while waiting changes nothing
             self._step_credit = True
             self._wake.set()
         else:
             await self._handle_common(ctype, data)
+
+    def _track_invite_skipped(self, via: str) -> None:
+        self.track(
+            "tutor_invite_skipped",
+            {"turn_id": self.session.invited_turn_id, "via": via, "response_s": self._since_invited()},
+        )
+
+    def restored_for_usage_log(self, stored_status: Optional[str]) -> None:
+        """Usage log after a restore: what only lived in the old process's memory. Restoring a session that
+        was running (the process stopped without the disconnect pause, e.g. a crash) pauses it silently, so
+        the pause is logged here; an open invitation counts from its message."""
+        s = self.session
+        if s.phase != "discussion":
+            return
+        if stored_status == "running" and s.status == "paused":
+            self._paused_at = time.time()
+            self.track("paused", {"cause": "restore", "from": "running"})
+        if s.invited_turn_id:
+            invited = next((m for m in s.messages if m.id == s.invited_turn_id), None)
+            if invited is not None:
+                self._invited_at = invited.created_at
+
+    def _since_invited(self) -> Optional[float]:
+        return round(time.time() - self._invited_at, 3) if self._invited_at is not None else None
 
     async def _on_user_message(self, data: Any) -> None:
         s = self.session
         text = data.text.strip()[: self.settings.max_user_message_chars]
         if not text:
             return
+        received_at = time.time()
         invited = s.status == "waiting_user"
+        invited_turn_id = s.invited_turn_id
+        previous = s.last_message
         s.invited_turn_id = None
         message = self._commit_message(
             message_id=new_id(), channel="discussion", role="user", speaker_id="user",
             speaker_name=USER_NAME[s.language], text=text, invited=invited,
             client_message_id=data.client_message_id,
         )
+        self.track(
+            "message_sent",
+            {
+                "message_id": message.id,
+                "turn_number": message.turn_number,
+                "text": data.text,
+                "chars": len(text),
+                "context": "invited" if invited else "free",
+                "prev_speaker_id": previous.speaker_id if previous else None,
+                "prev_speaker_name": previous.speaker_name if previous else None,
+                "prev_role": previous.role if previous else None,
+                "prev_turn_index": previous.turn_number if previous else None,
+            },
+            turn_index=(previous.turn_number or 0) if previous else 0,
+        )
+        if invited:
+            self.track(
+                "tutor_invite_accepted",
+                {"turn_id": invited_turn_id, "response_s": self._since_invited(), "chars": len(text)},
+            )
         await self._apply_state_updates(message)
         self._error_hold = False
         self._step_credit = False
         self._open_gate_now()  # the agents answer right away
-        self._set_status("running")
+        self._set_status("running", "message")
+        # Usage log: the learner waits for the reply from the message on, while update_states still ran.
+        self._gate_open_since = received_at
         self._save()
 
     def _gap_for(self, text: str) -> float:
@@ -629,11 +918,18 @@ class SessionRunner:
         while True:
             if self._step_credit:
                 self._step_credit = False
+                self._gate_opened_at = self._gate_open_since or self._step_credit_at or time.time()
                 return
             timeout: Optional[float] = None
             if s.status == "running" and s.pace.auto:
                 timeout = self._gate_from + self._gate_base / max(s.pace.speed, 0.01) - loop.time()
                 if timeout <= 0:
+                    # Usage log: since when the gate has stood open (_note_gate_change), else when the reading gap
+                    # ran out. A runner restored from the store has no message shown in this process (_gate_from
+                    # is still 0.0 on the loop clock): open now.
+                    now = time.time()
+                    ran_out = now + timeout if self._gate_from else now
+                    self._gate_opened_at = self._gate_open_since if self._gate_open_since is not None else ran_out
                     return
             self._wake.clear()
             try:
@@ -649,11 +945,21 @@ class SessionRunner:
         s = self.session
         sink: Optional[_TurnSink] = None
         children: list[asyncio.Task] = []
+        # Usage log: when each step of this turn happened (docs/USAGE_LOG.md, turn_generation).
+        gen: dict[str, Any] = {"started_at": time.time(), "outcome": "error"}
         try:
             async with asyncio.timeout(self.settings.turn_timeout_seconds):
                 decision = await self.pipeline.select_speaker(s)
+            gen["speaker_selected_at"] = time.time()
             if decision.end:
+                if s.reopened_at_turn is not None and s.turn_count == s.reopened_at_turn:
+                    # Reopened after the agents had ended it, and nothing was said since: ending again at once
+                    # would undo the reopen. Wait for the learner instead.
+                    gen["outcome"] = "held"
+                    self._set_status("awaiting_message", "reopened")
+                    return
                 await self._wait_gate()
+                gen["outcome"] = "ended"
                 self._set_phase("ended", "completed")
                 return
             agent = s.participant(decision.agent_id or "")
@@ -663,6 +969,7 @@ class SessionRunner:
                 turn_id=new_id(), channel="discussion", role=agent.role, speaker_id=agent.id,
                 speaker_name=agent.name, peer_index=agent.peer_index,
             )
+            gen.update(turn_id=turn.turn_id, speaker_id=agent.id, speaker_role=agent.role)
             sink = _TurnSink(self, turn)
             speak = asyncio.create_task(self._speak(decision, sink))
             gate = asyncio.create_task(self._wait_gate())
@@ -671,8 +978,10 @@ class SessionRunner:
             if speak.done():
                 speak.result()  # raise early if generation already failed
             await gate
+            gen["gate_open_at"] = self._gate_opened_at
             sink.open()
             await speak
+            gen["generated_at"] = time.time()
             text = sink.text.strip()
             if not text:
                 raise PipelineError("speak wrote no text")
@@ -683,17 +992,28 @@ class SessionRunner:
                     message_id=turn.turn_id, channel="discussion", role=agent.role, speaker_id=agent.id,
                     speaker_name=agent.name, peer_index=agent.peer_index, text=text, meta=decision.meta,
                 )
+                gen.update(outcome="committed", committed_at=time.time(), chars=len(text), turn_number=message.turn_number)
                 self._gate_from = asyncio.get_running_loop().time()
                 self._gate_base = self._gap_for(text)
+                self._gate_open_since = None  # usage log: a new reading gap
+                if self._step_credit:
+                    # Usage log: "next" pressed while this message was coming asks for the one after it, from now.
+                    self._step_credit_at = time.time()
                 await self._apply_state_updates(message)
                 if decision.invite_user:
+                    if self._step_credit:
+                        self._step_credit_at = None  # usage log: the invitation holds it; whatever passes it, from then
                     s.invited_turn_id = message.id
-                    self._set_status("waiting_user")
+                    self._set_status("waiting_user", "invite")
                     self.emit("user.invited", UserInvited(turn_id=message.id))
+                    self._invited_at = time.time()
+                    self.track("tutor_invite_shown", {"turn_id": message.id, "turn_number": message.turn_number})
                 self._save()
             finally:
                 self._committing = False
         except asyncio.CancelledError:
+            if gen["outcome"] == "error":
+                gen["outcome"] = "cancelled"
             self._discard(sink, "interrupted")
             raise
         except Exception as exc:
@@ -701,12 +1021,27 @@ class SessionRunner:
             self._report_failure(exc, "agent turn")
             self._error_hold = True  # no automatic retry: wait for resume / step / a learner message
             if s.status == "running":
-                self._set_status("paused")
+                self._set_status("paused", "error")
+            # Usage log: the retry waits from whatever lets it go on (resume, "next", a message), not from a
+            # "next" pressed for this failed attempt and still pending.
+            self._gate_open_since = None
+            if self._step_credit:
+                self._step_credit_at = None
         finally:
             for task in children:
                 if not task.done():
                     task.cancel()
             await asyncio.gather(*children, return_exceptions=True)
+            if sink is not None:
+                gen.update(first_text_at=sink.first_text_at, shown_at=sink.opened_at)
+            self._track_generation(gen)
+
+    def _track_generation(self, gen: dict[str, Any]) -> None:
+        keys = (
+            "turn_id", "speaker_id", "speaker_role", "outcome", "started_at", "speaker_selected_at", "gate_open_at",
+            "shown_at", "first_text_at", "generated_at", "committed_at", "chars", "turn_number",
+        )
+        self.track("turn_generation", {key: gen.get(key) for key in keys})
 
 
 class SessionRegistry:
@@ -762,19 +1097,26 @@ class SessionRegistry:
         return pipeline
 
     def create(
-        self, topic: str, language: Language, pipeline: Optional[str] = None, user_id: Optional[str] = None
+        self,
+        topic: str,
+        language: Language,
+        pipeline: Optional[str] = None,
+        user_id: Optional[str] = None,
+        nickname: Optional[str] = None,
     ) -> SessionRunner:
         chosen = self.pipeline_for(pipeline)
         session = Session(new_id(), topic.strip(), language, self.settings.max_turns)
         session.pipeline = pipeline or self.pipeline.name
         session.user_id = user_id
         runner = SessionRunner(session, chosen, self.store, self.settings)
+        runner.nickname = nickname
         self.runners[session.id] = runner
         runner.emit(
             "session.created",
             {"topic": session.topic, "language": language, "pipeline": session.pipeline, "userId": user_id},
             broadcast=False,
         )
+        runner.track("session_start", {"topic": session.topic, "language": language, "pipeline": session.pipeline})
         runner._save()
         runner.start()
         return runner
@@ -791,6 +1133,10 @@ class SessionRegistry:
             if raw is None:
                 return None
             session = Session.restore(raw)
+            try:
+                stored_status = json.loads(raw)["snapshot"].get("status")
+            except Exception:
+                stored_status = None
             # A session keeps the pipeline it was created with. If that one is gone (not registered
             # any more, fails to load, or stored before per-session pipelines), the server's PIPELINE
             # takes over.
@@ -802,6 +1148,13 @@ class SessionRegistry:
                 chosen, session.pipeline = self.pipeline, ""
             session.pipeline = session.pipeline or self.pipeline.name
             runner = SessionRunner(session, chosen, self.store, self.settings)
+            if session.user_id:
+                try:
+                    user = await self.store.get_user(session.user_id)
+                    runner.nickname = user["name"] if user else None
+                except Exception as exc:  # the usage log goes without a nickname rather than failing
+                    log.warning("session %s: nickname lookup failed: %r", session_id, exc)
+            runner.restored_for_usage_log(stored_status)
             self.runners[session_id] = runner
             runner.emit("session.restored", {}, broadcast=False)
             runner.start()

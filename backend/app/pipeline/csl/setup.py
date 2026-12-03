@@ -138,7 +138,8 @@ async def init_turn(session: Session, out: TextSink) -> InitResult:
     if not done:
         text = without_closing_remark(text)
     await out.write(text)
-    return InitResult(done=done)
+    # Not settled: this message asks the learner to narrow the topic (or lists examples they asked for).
+    return InitResult(done=done, topic_rejected=not settled)
 
 
 async def build_classroom(session: Session) -> Classroom:

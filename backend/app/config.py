@@ -35,6 +35,9 @@ class Settings(BaseSettings):
     sessions_per_ip_per_hour: int = 30
     max_user_message_chars: int = 2000
     session_idle_minutes: int = 30
+    # Usage log (docs/USAGE_LOG.md): "left" is logged once no socket has been connected for this long.
+    # A reload or the step from / to /chat reconnects well within it.
+    usage_left_grace_seconds: float = 20.0
 
     # One pipeline call (select / speak / update) may take at most this long.
     turn_timeout_seconds: float = 90.0

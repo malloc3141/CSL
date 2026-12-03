@@ -36,6 +36,10 @@ from .users import users_router
 
 log = logging.getLogger("csl")
 MAX_COMMAND_BYTES = 32_000
+# Usage-log frames from our client start like this (JSON.stringify keeps the key order). They go
+# straight to the usage log and never get an error back, whatever their size or content.
+LOG_FRAME_PREFIX = '{"type":"log.event"'
+MAX_LOG_FRAME_BYTES = 64_000
 
 
 def create_app(settings: Optional[Settings] = None, pipeline: Optional[Pipeline] = None) -> FastAPI:
@@ -110,10 +114,11 @@ def create_app(settings: Optional[Settings] = None, pipeline: Optional[Pipeline]
             raise HTTPException(422, "Topic must not be empty.")
         # A signed-in learner: the session is recorded as theirs and shows up in their list.
         user_id = (body.user_id or "").strip() or None
-        if user_id and await app.state.store.get_user(user_id) is None:
+        user = await app.state.store.get_user(user_id) if user_id else None
+        if user_id and user is None:
             raise HTTPException(404, "Unknown user. Sign in again.")
         try:
-            runner = registry().create(body.topic, body.language, wanted, user_id)
+            runner = registry().create(body.topic, body.language, wanted, user_id, user["name"] if user else None)
         except Exception as exc:  # a registered pipeline that cannot be imported or constructed
             log.error("pipeline %r could not be loaded: %r", wanted, exc, exc_info=exc)
             detail = f" ({exc!r})" if settings.debug else ""
@@ -147,6 +152,16 @@ def create_app(settings: Optional[Settings] = None, pipeline: Optional[Pipeline]
         def reject(code: str, message: str) -> None:
             conn.push({"type": "error", "seq": None, "ts": time.time(),
                        "data": ErrorEvent(code=code, message=message).wire()})
+            runner.track("error", {"code": code, "message": message, "recoverable": True, "source": "command"})
+
+        def log_frame(raw: str) -> None:
+            """A usage-log event (docs/USAGE_LOG.md): recorded or dropped, never answered."""
+            if len(raw) > MAX_LOG_FRAME_BYTES:
+                return
+            try:
+                runner.track_client(json.loads(raw).get("data"))
+            except Exception:
+                pass
 
         async def sender() -> None:
             try:
@@ -163,12 +178,18 @@ def create_app(settings: Optional[Settings] = None, pipeline: Optional[Pipeline]
         try:
             while True:
                 raw = await websocket.receive_text()
+                if raw.startswith(LOG_FRAME_PREFIX):
+                    log_frame(raw)
+                    continue
                 if len(raw) > MAX_COMMAND_BYTES:
                     reject("bad_command", "Command too large.")
                     continue
                 try:
                     command = json.loads(raw)
                     ctype = command["type"]
+                    if ctype == "log.event":  # written in another key order: same as log_frame
+                        runner.track_client(command.get("data"))
+                        continue
                     model = CLIENT_COMMANDS[ctype].model_validate(command.get("data") or {})
                 except (ValueError, KeyError, TypeError, ValidationError) as exc:
                     reject("bad_command", f"Could not read command: {type(exc).__name__}")
@@ -177,7 +198,9 @@ def create_app(settings: Optional[Settings] = None, pipeline: Optional[Pipeline]
                     conn.push({"type": "pong", "seq": None, "ts": time.time(), "data": {}})
                 else:
                     runner.submit(ctype, model)
-        except (WebSocketDisconnect, RuntimeError):
+        except WebSocketDisconnect as exc:
+            conn.close_code = exc.code
+        except RuntimeError:
             pass
         finally:
             runner.detach(conn)

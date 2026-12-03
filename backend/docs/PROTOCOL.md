@@ -66,7 +66,8 @@ If the id in the URL does not exist, `connection` becomes `closed` and `snapshot
 | `snapshot` field | Use |
 | --- | --- |
 | `phase` | `init` (setup chat) → `building` (classroom being created) → `ready` (show the classroom, wait for start) → `discussion` → `ended` |
-| `status` | In `discussion`: `running`, `paused`, or `waiting_user` (the tutor asked the learner to explain) |
+| `status` | In `discussion`: `running`, `paused`, `waiting_user` (the tutor asked the learner to explain), or `awaiting_message` (reopened after the agents had ended it: it goes on with the learner's next message) |
+| `reopens` | How many times the ended discussion was opened again (`session.reopen`); each end is one round of the post-discussion survey |
 | `messages` | All messages. `channel` is `init` or `discussion`; `role` is `system` (the setup guide), `tutor`, `peer`, `user`; `peerIndex` picks the peer colour; `turnNumber` is the position in the discussion |
 | `activeTurn` | The message being generated now. Show it as a bubble with a typing indicator while `text` is empty |
 | `participants` | Tutor and peers, with `origin` and `description` for the classroom cards |
@@ -85,7 +86,8 @@ If the id in the URL does not exist, `connection` becomes `closed` and `snapshot
 | `pause()`, `resume()` | `resume` also retries after an error and passes on the tutor's invitation |
 | `step()` | Show the next message now |
 | `setPace({ auto, speed })` | `auto: false` = advance only on `step()`. `speed` 0.25–4 scales the reading gap |
-| `end()` | End the session |
+| `end()` | End the discussion (the classroom's "end discussion" button) |
+| `reopen()` | Open an ended discussion again; it goes on where it stopped |
 | `track(name, data)` | Log a UI interaction the server cannot see (e.g. `track("panel.open", { agentId })`). Use it for anything we want to count later |
 
 `connection` is `connecting | open | reconnecting | closed`. `error` is the last `error` event
@@ -141,4 +143,4 @@ Server → client: `{ "type", "seq", "ts", "data" }`
 
 Client → server: `{ "type", "data" }` with `init.reply`, `init.finish`, `discussion.start` (`{ language? }`),
 `user.message`, `control.pause`, `control.resume`, `control.step`, `control.set_pace`, `session.end`,
-`ui.event`, `ping`.
+`session.reopen` (open an ended discussion again; ignored in other phases), `ui.event`, `log.event`, `ping`.

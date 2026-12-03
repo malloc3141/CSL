@@ -6,7 +6,9 @@ import type { CSSProperties, KeyboardEvent, PointerEvent } from "react";
 import { useRouter } from "next/navigation";
 import styled from "styled-components";
 import { Button, ButtonLink, Navbar } from "@/common/components";
-import { useCslSession, useCurrentSessionId } from "@/lib/csl";
+import {
+  lastPostRound, readSurveyRecord, useCslSession, useCurrentSessionId, useTabVisibilityLog, writeSurveyRecord,
+} from "@/lib/csl";
 import type { SessionSnapshot } from "@/lib/csl";
 import { ChatParticipants } from "@/features/chat/components/ChatParticipants";
 import { ChatConversation } from "@/features/chat/components/ChatConversation";
@@ -14,6 +16,8 @@ import { DiscussionControls } from "@/features/chat/components/DiscussionControl
 import { UnderstandingPanel } from "@/features/chat/components/UnderstandingPanel";
 import { ChatEmptyState } from "@/features/chat/components/ChatStyles";
 import { SetupDetailsDialog } from "@/features/chat/components/SetupDetailsDialog";
+import { PostSurveyDialog } from "@/features/survey/components/PostSurveyDialog";
+import type { PostSurveyAnswers } from "@/features/survey/components/PostSurveyDialog";
 
 // The understanding panel can be dragged wider or narrower (its left edge), within these limits.
 const PANEL_MIN = 240;
@@ -146,6 +150,79 @@ export default function ChatPage() {
   const [flash, setFlash] = useState<string | null>(null);
   const bottom = useRef<HTMLDivElement>(null);
   const setupDialog = useRef<HTMLDialogElement>(null);
+  // Usage log (backend/docs/USAGE_LOG.md): when the understanding panel was opened, and the message being typed.
+  const panelOpenedAt = useRef<number | null>(null);
+  const typing = useRef<{ context: "invited" | "free"; maxChars: number } | null>(null);
+  // The post-discussion survey: asked when this page saw the session's discussion, or for a session whose
+  // pre-discussion survey this browser answered; again after each reopen (one round per end). Kept per session
+  // id (and round): Next keeps this page's state when it hides the route, so the next session in the same tab
+  // reuses it.
+  const [sawDiscussionIn, setSawDiscussionIn] = useState<string | null>(null);
+  const [surveyClosedFor, setSurveyClosedFor] = useState<string | null>(null);
+  useTabVisibilityLog(actions.log, "chat", Boolean(sessionId));
+
+  // Usage log: the panel and an unsent draft go out of view with the page. When the page unloads (reload, tab
+  // closed) or Next hides it (another page, or this tab's next session), an open panel is logged as closed
+  // and a draft as abandoned (via "page_left"); when it is shown again with either still there, they are
+  // logged as opened / started again (via "page_shown").
+  const pageState = useRef({ selected, draft, snapshot, log: actions.log });
+  useEffect(() => {
+    pageState.current = { selected, draft, snapshot, log: actions.log };
+  });
+  useEffect(() => {
+    if (!sessionId) return;
+    let shown = false;
+    const enter = () => {
+      if (shown) return;
+      shown = true;
+      const { selected: id, draft: text, snapshot: shot, log } = pageState.current;
+      if (id !== null) {
+        const who = shot?.participants.find((participant) => participant.id === id);
+        panelOpenedAt.current = Date.now();
+        log("ks_panel_opened", {
+          peer_id: id,
+          peer_name: who?.name ?? null,
+          role: who?.role ?? null,
+          peer_index: who?.peerIndex ?? null,
+          from: "page_shown",
+          auto_paused: false,
+        });
+      }
+      if (text.length > 0) {
+        const context = shot?.status === "waiting_user" ? "invited" : "free";
+        typing.current = { context, maxChars: text.length };
+        log("input_started", { context, via: "page_shown" });
+      }
+    };
+    const leave = () => {
+      if (!shown) return;
+      shown = false;
+      const { selected: id, log } = pageState.current;
+      const openedAt = panelOpenedAt.current;
+      if (id !== null) {
+        log("ks_panel_closed", {
+          peer_id: id,
+          open_s: openedAt === null ? null : (Date.now() - openedAt) / 1000,
+          via: "page_left",
+        });
+      }
+      panelOpenedAt.current = null;
+      const current = typing.current;
+      if (current) log("input_abandoned", { context: current.context, max_chars: current.maxChars, via: "page_left" });
+      typing.current = null;
+    };
+    const onPageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) enter(); // back from the browser's page cache with the same state
+    };
+    enter();
+    window.addEventListener("pagehide", leave);
+    window.addEventListener("pageshow", onPageShow);
+    return () => {
+      window.removeEventListener("pagehide", leave);
+      window.removeEventListener("pageshow", onPageShow);
+      leave();
+    };
+  }, [sessionId]);
 
   const phase = snapshot?.phase ?? null;
   const status = snapshot?.status ?? null;
@@ -167,6 +244,7 @@ export default function ChatPage() {
 
   // Whatever had already changed when the page opened is not news.
   if (snapshot && seen === null) setSeen(latestVersions(snapshot));
+  if (phase === "discussion" && sessionId && sawDiscussionIn !== sessionId) setSawDiscussionIn(sessionId);
 
   if (sessionId === null || (sessionId && !snapshot && connection === "closed")) {
     return (
@@ -189,6 +267,7 @@ export default function ChatPage() {
 
   const ended = phase === "ended";
   const waiting = status === "waiting_user";
+  const awaiting = phase === "discussion" && status === "awaiting_message";
   const running = phase === "discussion" && status === "running" && connection === "open";
 
   const versionOf = (id: string) => {
@@ -209,6 +288,20 @@ export default function ChatPage() {
 
   const openPanel = (id: string, from: "list" | "message") => {
     setSeen({ ...(seen ?? {}), ...(selected ? { [selected]: versionOf(selected) } : {}), [id]: versionOf(id) });
+    const shown = participants.find((participant) => participant.id === id);
+    const about = {
+      peer_id: id,
+      peer_name: shown?.name ?? null,
+      role: shown?.role ?? null,
+      peer_index: shown?.peerIndex ?? null,
+      from,
+    };
+    if (selected === null) {
+      panelOpenedAt.current = Date.now();
+      actions.log("ks_panel_opened", { ...about, auto_paused: prefs.pauseOnPanel && running });
+    } else if (selected !== id) {
+      actions.log("ks_panel_peer_switched", { from_peer_id: selected, ...about });
+    }
     setSelected(id);
     setPanelOpen(true);
     actions.track("panel.open", { agentId: id, from });
@@ -216,9 +309,53 @@ export default function ChatPage() {
   };
 
   const closePanel = () => {
-    if (selected) setSeen((previous) => ({ ...previous, [selected]: versionOf(selected) }));
+    if (selected) {
+      setSeen((previous) => ({ ...previous, [selected]: versionOf(selected) }));
+      const openedAt = panelOpenedAt.current;
+      actions.log("ks_panel_closed", { peer_id: selected, open_s: openedAt === null ? null : (Date.now() - openedAt) / 1000 });
+    }
+    panelOpenedAt.current = null;
     setSelected(null);
     setPanelOpen(false);
+  };
+
+  // input_started when the message box gets its first character, input_abandoned when it is emptied
+  // without sending. Sending is not abandoning: onSubmit forgets the draft first.
+  const changeDraft = (next: string) => {
+    const current = typing.current;
+    if (!current && next.length > 0) {
+      const context = waiting ? "invited" : "free";
+      typing.current = { context, maxChars: next.length };
+      actions.log("input_started", { context });
+    } else if (current) {
+      current.maxChars = Math.max(current.maxChars, next.length);
+      if (next.length === 0) {
+        actions.log("input_abandoned", { context: current.context, max_chars: current.maxChars });
+        typing.current = null;
+      }
+    }
+    setDraft(next);
+  };
+
+  const record = hydrated && sessionId ? readSurveyRecord(sessionId) : {};
+  const round = snapshot?.reopens ?? 0;
+  const surveyKey = sessionId ? `${sessionId}#${round}` : null;
+  const askSurvey =
+    ended &&
+    surveyClosedFor !== surveyKey &&
+    lastPostRound(record) < round &&
+    (sawDiscussionIn === sessionId || record.pre !== undefined);
+  const finishSurvey = (post: "answered" | "skipped") => {
+    if (sessionId) writeSurveyRecord(sessionId, { post, postRound: round });
+    setSurveyClosedFor(surveyKey);
+  };
+  const submitSurvey = (answers: PostSurveyAnswers) => {
+    actions.log("post_survey", { ...answers, round });
+    finishSurvey("answered");
+  };
+  const skipSurvey = (via: "button" | "escape") => {
+    actions.log("post_survey_skipped", { via, round });
+    finishSurvey("skipped");
   };
 
   // The panel is the rightmost column: its width is the distance from the pointer to the classroom's right edge.
@@ -294,9 +431,10 @@ export default function ChatPage() {
           waiting={waiting}
           canSend={Boolean(snapshot) && !ended && connection === "open"}
           onOpenUnderstanding={(id) => openPanel(id, "message")}
-          onDraftChange={setDraft}
+          onDraftChange={changeDraft}
           onSubmit={() => {
             if (!draft.trim()) return;
+            typing.current = null;
             actions.say(draft.trim());
             setDraft("");
           }}
@@ -309,11 +447,14 @@ export default function ChatPage() {
             hasActiveTurn={Boolean(active)}
             ended={ended}
             waiting={waiting}
+            awaiting={awaiting}
             running={running}
             onSetPace={actions.setPace}
             onStep={actions.step}
             onPause={actions.pause}
             onResume={actions.resume}
+            onEnd={actions.end}
+            onReopen={actions.reopen}
           />
         </ChatConversation>
         {panelOpen ? (
@@ -346,6 +487,8 @@ export default function ChatPage() {
           onPauseOnPanelChange={(pauseOnPanel) => setPref({ pauseOnPanel })}
         />
       </Classroom>
+      {/* Keyed by round: a reopened and ended again discussion gets an empty form. */}
+      <PostSurveyDialog key={surveyKey} open={askSurvey} onSubmit={submitSurvey} onSkip={skipSurvey} />
     </Screen>
   );
 }

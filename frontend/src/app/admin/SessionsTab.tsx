@@ -33,6 +33,25 @@ const Split = styled.div`
   }
 `;
 
+// One line per session in the list: a long topic is cut with "…" (the whole topic is in the tooltip and in
+// the session view), so that every row keeps the same height.
+const TopicLine = styled.div`
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  max-width: 360px;
+
+  & > span:first-child {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  & > span + span {
+    flex-shrink: 0;
+  }
+`;
+
 const Transcript = styled.ol`
   display: flex;
   flex-direction: column;
@@ -333,9 +352,11 @@ export function SessionsTab({ token }: { token: string }) {
                     onClick={() => setSelected(r.sessionId)}
                   >
                     <td>{dateTime(r.createdAt)}</td>
-                    <td className="wrap">
-                      {r.topic}
-                      {r.live ? " ●" : ""}
+                    <td>
+                      <TopicLine title={r.topic}>
+                        <span>{r.topic}</span>
+                        {r.live ? <span>●</span> : null}
+                      </TopicLine>
                     </td>
                     <td>{r.phase ?? "?"}</td>
                     <td>{r.userName ?? "–"}</td>

@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { IDLE_STATE, SessionClient } from "./client";
 import type { SessionClientState } from "./client";
-import type { Language, SetPace } from "./protocol";
+import type { ClientUsageEvent, Language, SetPace } from "./protocol";
 
 const subscribeNothing = () => () => {};
 const getIdleState = (): SessionClientState => IDLE_STATE;
@@ -46,9 +46,16 @@ export function useCslSession(sessionId: string | null) {
       step: () => client?.send({ type: "control.step" }),
       setPace: (pace: SetPace) => client?.send({ type: "control.set_pace", data: pace }),
       end: () => client?.send({ type: "session.end" }),
+      /** Open an ended discussion again; it goes on where it stopped. */
+      reopen: () => client?.send({ type: "session.reopen" }),
       /** Log a UI interaction the server cannot see, e.g. track("panel.open", { agentId }). */
       track: (name: string, data: Record<string, unknown> = {}) =>
         client?.send({ type: "ui.event", data: { name, data } }),
+      /**
+       * Usage log of the user study (backend/docs/USAGE_LOG.md), e.g. log("tab_hidden", { page: "chat" }).
+       * Queued while the socket is down; never throws.
+       */
+      log: (eventType: ClientUsageEvent, payload: Record<string, unknown> = {}) => client?.log(eventType, payload),
       clearError: () => client?.clearError(),
     }),
     [client],

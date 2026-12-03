@@ -1,11 +1,13 @@
 "use client";
 
-import { Pause, Play, SkipForward } from "lucide-react";
+import { useRef } from "react";
+import { Flag, Pause, Play, SkipForward } from "lucide-react";
 import styled from "styled-components";
 import { Button, ButtonLink } from "@/common/components";
 import { useI18n } from "@/i18n";
 import type { ConnectionState, Pace, Phase, SetPace } from "@/lib/csl";
 import { ChatCheckbox } from "./ChatStyles";
+import { EndDiscussionDialog } from "./EndDiscussionDialog";
 
 const Controls = styled.div`
   display: flex;
@@ -63,33 +65,40 @@ type DiscussionControlsProps = {
   hasActiveTurn: boolean;
   ended: boolean;
   waiting: boolean;
+  /** Reopened after the agents had ended it: it goes on when the learner sends a message. */
+  awaiting: boolean;
   running: boolean;
   onSetPace: (pace: SetPace) => void;
   onStep: () => void;
   onPause: () => void;
   onResume: () => void;
+  onEnd: () => void;
+  onReopen: () => void;
 };
 
 export function DiscussionControls({
-  phase, pace, connection, hasSnapshot, hasActiveTurn, ended, waiting, running,
-  onSetPace, onStep, onPause, onResume,
+  phase, pace, connection, hasSnapshot, hasActiveTurn, ended, waiting, awaiting, running,
+  onSetPace, onStep, onPause, onResume, onEnd, onReopen,
 }: DiscussionControlsProps) {
   const { t } = useI18n();
+  const endDialog = useRef<HTMLDialogElement>(null);
   const statusLabel = !hasSnapshot
     ? t("opening")
     : ended
       ? t("finished")
       : connection !== "open"
         ? t("reconnecting")
-        : waiting
-          ? t("waitingExplanation")
-          : running
-            ? pace && !pace.auto && !hasActiveTurn
-              ? t("nextToContinue")
-              : t("inProgress")
-            : phase === "ready"
-              ? t("starting")
-              : t("paused");
+        : awaiting
+          ? t("sendToContinue")
+          : waiting
+            ? t("waitingExplanation")
+            : running
+              ? pace && !pace.auto && !hasActiveTurn
+                ? t("nextToContinue")
+                : t("inProgress")
+              : phase === "ready"
+                ? t("starting")
+                : t("paused");
 
   return (
     <Controls>
@@ -116,7 +125,7 @@ export function DiscussionControls({
               {speed}×
             </Speed>
           ))}
-          <Button variant="ghost" disabled={connection !== "open"} onClick={onStep}>
+          <Button variant="ghost" disabled={connection !== "open" || awaiting} onClick={onStep}>
             {t("nextMessage")}
             <SkipForward size={16} aria-hidden="true" />
           </Button>
@@ -127,10 +136,16 @@ export function DiscussionControls({
           {statusLabel}
         </Status>
         {ended ? (
-          <ButtonLink variant="ghost" href="/">
-            {t("newSession")}
-          </ButtonLink>
-        ) : running ? (
+          <>
+            <Button variant="ghost" disabled={connection !== "open"} onClick={onReopen}>
+              {t("continueDiscussion")}
+              <Play size={16} aria-hidden="true" />
+            </Button>
+            <ButtonLink variant="ghost" href="/">
+              {t("newSession")}
+            </ButtonLink>
+          </>
+        ) : awaiting ? null : running ? (
           <Button variant="ghost" onClick={onPause}>
             {t("pauseDiscussion")}
             <Pause size={16} aria-hidden="true" />
@@ -141,7 +156,19 @@ export function DiscussionControls({
             {waiting ? <SkipForward size={16} aria-hidden="true" /> : <Play size={16} aria-hidden="true" />}
           </Button>
         )}
+        {phase === "discussion" ? (
+          <Button
+            variant="ghost"
+            aria-haspopup="dialog"
+            disabled={connection !== "open"}
+            onClick={() => endDialog.current?.showModal()}
+          >
+            {t("endDiscussion")}
+            <Flag size={16} aria-hidden="true" />
+          </Button>
+        ) : null}
       </ControlGroup>
+      <EndDiscussionDialog dialogRef={endDialog} onConfirm={onEnd} />
     </Controls>
   );
 }

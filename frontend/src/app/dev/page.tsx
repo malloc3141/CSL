@@ -528,6 +528,11 @@ function SessionView({ sessionId }: { sessionId: string }) {
               </Button>
             </>
           ) : null}
+          {phase === "ended" ? (
+            <Button variant="ghost" onClick={actions.reopen}>
+              {t("continueDiscussion")}
+            </Button>
+          ) : null}
           {phase === "building" && error ? <Button onClick={actions.resume}>{t("retry")}</Button> : null}
           <span style={{ flex: 1 }} />
           <Button variant={phase === "ended" ? "primary" : "ghost"} onClick={leave}>
