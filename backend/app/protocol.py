@@ -45,6 +45,8 @@ ClientUsageEvent = Literal[
     "pre_survey",
     "post_survey",
     "post_survey_skipped",
+    "tutorial_shown",
+    "tutorial_closed",
 ]
 
 # Exported as named TypeScript aliases by scripts/gen_ts.py.
@@ -284,6 +286,14 @@ class TypingChanged(Wire):
     immediate: bool = False
 
 
+class Control(Wire):
+    """control.pause / control.resume. `cause` is for the usage log only: None when the learner pressed the
+    button (or the pause-while-panel-open option); "tutorial" when the classroom guide opened or closed. A
+    resume with cause "tutorial" only ends a pause; it never passes on an invitation."""
+
+    cause: Optional[Literal["tutorial"]] = None
+
+
 class SetPace(Wire):
     auto: Optional[bool] = None
     speed: Optional[float] = Field(default=None, ge=0.25, le=4.0)
@@ -316,8 +326,8 @@ CLIENT_COMMANDS: dict[str, type[Wire]] = {
     "discussion.start": StartDiscussion,
     "user.message": UserMessage,
     "typing.changed": TypingChanged,
-    "control.pause": Empty,
-    "control.resume": Empty,
+    "control.pause": Control,
+    "control.resume": Control,
     "control.step": Empty,
     "control.set_pace": SetPace,
     "session.end": Empty,

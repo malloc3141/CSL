@@ -8,7 +8,7 @@ export type Role = "system" | "tutor" | "peer" | "user";
 export type Channel = "init" | "discussion";
 export type Accuracy = "correct" | "partial" | "incorrect";
 export type Language = "ko" | "en";
-export type ClientUsageEvent = "tab_hidden" | "tab_visible" | "ks_panel_opened" | "ks_panel_peer_switched" | "ks_panel_closed" | "input_started" | "input_abandoned" | "socket_reconnect" | "pre_survey" | "post_survey" | "post_survey_skipped";
+export type ClientUsageEvent = "tab_hidden" | "tab_visible" | "ks_panel_opened" | "ks_panel_peer_switched" | "ks_panel_closed" | "input_started" | "input_abandoned" | "socket_reconnect" | "pre_survey" | "post_survey" | "post_survey_skipped" | "tutorial_shown" | "tutorial_closed";
 
 export interface SessionSnapshot {
   protocolVersion: number;
@@ -111,6 +111,10 @@ export interface UserMessage {
 export interface TypingChanged {
   active: boolean;
   immediate?: boolean;
+}
+
+export interface Control {
+  cause?: "tutorial" | null;
 }
 
 export interface SetPace {
@@ -343,8 +347,8 @@ export type ClientCommand =
   | { type: "discussion.start"; data: StartDiscussion }
   | { type: "user.message"; data: UserMessage }
   | { type: "typing.changed"; data: TypingChanged }
-  | { type: "control.pause"; data?: Empty }
-  | { type: "control.resume"; data?: Empty }
+  | { type: "control.pause"; data: Control }
+  | { type: "control.resume"; data: Control }
   | { type: "control.step"; data?: Empty }
   | { type: "control.set_pace"; data: SetPace }
   | { type: "session.end"; data?: Empty }

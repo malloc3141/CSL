@@ -59,8 +59,8 @@ All times in payloads are seconds since the epoch on the server clock (`*_at`) o
 | `speed_changed` | the speed changes | `from`, `to`, `auto` |
 | `auto_advance_changed` | auto-advance is switched on or off | `from`, `to`, `speed` |
 | `step_requested` | the learner pressed "next message" | `status` (before) |
-| `paused` | status becomes `paused` | `cause`: `user` (pause button, or pause-on-panel), `disconnect` (no socket left), `error` (an agent turn failed), `step` ("next" in manual mode while invited), `restore` (a session that was running when the server process stopped comes back paused; logged when it is restored, and the report starts it when the browser's socket dropped); `from` |
-| `resumed` | status leaves `paused` | `cause`: `user`, `reconnect`, `message` (learner spoke), `invite` (the tutor's inviting message finished while paused: the discussion now waits for the learner), `reopen` (it had ended while paused and was reopened); `to`; `paused_s` (null if the pause began before a server restart) |
+| `paused` | status becomes `paused` | `cause`: `user` (pause button, or pause-on-panel), `tutorial` (the classroom guide opened while the discussion was running: by itself on the first visit, or from its "?" button), `disconnect` (no socket left), `error` (an agent turn failed), `step` ("next" in manual mode while invited), `restore` (a session that was running when the server process stopped comes back paused; logged when it is restored, and the report starts it when the browser's socket dropped); `from` |
+| `resumed` | status leaves `paused` | `cause`: `user`, `tutorial` (the guide that paused it was closed), `reconnect`, `message` (learner spoke), `invite` (the tutor's inviting message finished while paused: the discussion now waits for the learner), `reopen` (it had ended while paused and was reopened); `to`; `paused_s` (null if the pause began before a server restart) |
 | `tutor_invite_shown` | the tutor asks the learner to explain (status `waiting_user`) | `turn_id`, `turn_number` |
 | `tutor_invite_accepted` | the learner sends a message while invited | `turn_id`, `response_s` (after a server restart: counted from the inviting message's commit), `chars` |
 | `tutor_invite_skipped` | the learner passes on the invitation | `turn_id`, `via` (`skip`: "skip for now", `next`: "next message", `end`: the discussion ended while the tutor waited), `response_s` |
@@ -82,6 +82,8 @@ All times in payloads are seconds since the epoch on the server clock (`*_at`) o
 | `pre_survey` | the learner confirms the pre-discussion rating ("Next" once the classroom is ready; required before the start) | `understanding` (1–5), `focus` (the classroom's learning direction, shown with the question; null if none) |
 | `post_survey` | answered after the discussion | `understanding`, `discovered`, `reuse` (1–5), `explanation` (the learner's explanation of the topic now; optional, may be empty), `comment` (string, may be empty), `round` (the snapshot's `reopens` when it ended: 0 for the first end, 1 after one reopen, ...) |
 | `post_survey_skipped` | the post survey was skipped | `via` (`button`/`escape`), `round` |
+| `tutorial_shown` | the classroom guide opens: one screen that names the parts of the page. By itself the first time this browser shows a discussion (localStorage `csl.classroomGuideSeen`), else from the "?" button in the top bar. While it is open the discussion is paused as soon as it runs (`paused` cause `tutorial`) | `first` (it opened by itself) |
+| `tutorial_closed` | the guide is closed; the discussion goes on if the guide paused it (`resumed` cause `tutorial`) | `via` (`button`/`escape`), `shown_s`, `paused` (the guide paused the discussion) |
 
 Survey questions (UI text in `frontend/src/i18n/*.json`): `understanding` "How well do you think you
 understand this topic?" (1 = not at all … 5 = very well), `discovered` "I found perspectives or misconceptions
@@ -115,6 +117,12 @@ sway the rating. A confirmed rating cannot be changed, also not from another tab
   the tab while the server was down, has no `session_end`; the report counts such a session as left at its
   last event. A discussion that was running comes back paused (`paused` cause `restore`). Avoid deploying
   during the study.
+- **Classroom guide.** The first time a browser shows a discussion, a one-screen guide opens over it and the
+  discussion pauses until it is closed (`paused`/`resumed` cause `tutorial`; counted in the report's
+  `auto_pause_count`, left out of dwell like every pause). A learner on a second browser sees it again.
+- **Leaving without ending.** While the discussion is on, closing the tab, reloading or following a link
+  in the app (the brand, My page) asks first; the browser's own dialog for the first two, a confirm with
+  our text for links. Staying shows a reminder at the "end discussion" button. Nothing is logged for it.
 - **Typing hold.** With auto-advance on, once the learner types into the message box the next agent message
   waits (a message already appearing finishes). The status stays `running`: it is not a pause. The input shows
   a "continue" button that lets the discussion go on while they keep writing. Sending or emptying the box ends

@@ -2,7 +2,7 @@
 
 import { useRef } from "react";
 import { Flag, Pause, Play, SkipForward } from "lucide-react";
-import styled from "styled-components";
+import styled, { css, keyframes } from "styled-components";
 import { Button, ButtonLink } from "@/common/components";
 import { useI18n } from "@/i18n";
 import type { ConnectionState, Pace, Phase, SetPace } from "@/lib/csl";
@@ -55,6 +55,31 @@ const Status = styled.span<{ $paused: boolean }>`
   }
 `;
 
+// A light accent, so that ending is not mistaken for pause or resume.
+const pulse = keyframes`
+  0% { box-shadow: 0 0 0 0 rgb(159 18 57 / 45%); }
+  100% { box-shadow: 0 0 0 10px rgb(159 18 57 / 0%); }
+`;
+
+const EndButton = styled(Button)<{ $remind: boolean }>`
+  && {
+    border-color: ${({ theme }) => theme.colors.ROSE[200]};
+    background: ${({ theme }) => theme.colors.ROSE[50]};
+    color: ${({ theme }) => theme.colors.ROSE[900]};
+  }
+  &&:hover:not(:disabled) { background: ${({ theme }) => theme.colors.ROSE[100]}; }
+  ${({ $remind }) => $remind && css`animation: ${pulse} 1s ease-out 3;`}
+`;
+
+const Reminder = styled.p`
+  flex-basis: 100%;
+  margin: 0;
+  color: ${({ theme }) => theme.colors.ROSE[900]};
+  font-size: 13px;
+  font-weight: 600;
+  text-align: right;
+`;
+
 const SPEEDS = [0.5, 1, 1.5, 2];
 
 type DiscussionControlsProps = {
@@ -74,11 +99,13 @@ type DiscussionControlsProps = {
   onResume: () => void;
   onEnd: () => void;
   onReopen: () => void;
+  /** Set (a new value each time) when the learner tried to leave without ending: point at the end button. */
+  endReminder: number | null;
 };
 
 export function DiscussionControls({
   phase, pace, connection, hasSnapshot, hasActiveTurn, ended, waiting, awaiting, running,
-  onSetPace, onStep, onPause, onResume, onEnd, onReopen,
+  onSetPace, onStep, onPause, onResume, onEnd, onReopen, endReminder,
 }: DiscussionControlsProps) {
   const { t } = useI18n();
   const endDialog = useRef<HTMLDialogElement>(null);
@@ -157,17 +184,20 @@ export function DiscussionControls({
           </Button>
         )}
         {phase === "discussion" ? (
-          <Button
+          <EndButton
+            key={endReminder ?? "end"}
             variant="ghost"
             aria-haspopup="dialog"
             disabled={connection !== "open"}
+            $remind={endReminder !== null}
             onClick={() => endDialog.current?.showModal()}
           >
             {t("endDiscussion")}
             <Flag size={16} aria-hidden="true" />
-          </Button>
+          </EndButton>
         ) : null}
       </ControlGroup>
+      {phase === "discussion" && endReminder !== null ? <Reminder role="status">{t("endReminder")}</Reminder> : null}
       <EndDiscussionDialog dialogRef={endDialog} onConfirm={onEnd} />
     </Controls>
   );

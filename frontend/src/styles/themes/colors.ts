@@ -20,6 +20,8 @@ const colors = {
   },
   ROSE: {
     50: "#fde8ef",
+    100: "#fbd5e1",
+    200: "#f4b6c8",
     900: "#9f1239",
   },
   BLUE: {

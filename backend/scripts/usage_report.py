@@ -169,7 +169,8 @@ avg_speed                   time-weighted mean speed over the discussion time wi
 pause_count                 pauses with cause "user" (pause button, or the pause-while-panel-open option).
 pause_total_s               their total length (each to the next resumed, the first "next message" pressed
                             during it, an end of the discussion, or END, whichever comes first).
-auto_pause_count            pauses with any other cause (disconnect, error, step).
+auto_pause_count            pauses with any other cause (disconnect, error, step, restore, tutorial: the classroom
+                            guide was open).
 typing_hold_count           typing holds that began during the session (the learner started writing a message
                             while auto-advance was on, so the next agent message waited).
 typing_hold_s               their total length (cut at END).

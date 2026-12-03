@@ -830,7 +830,7 @@ class SessionRunner:
             self._on_typing(data)
         elif ctype == "control.pause":
             self._auto_paused = False
-            self._set_status("paused" if s.status == "running" else s.status, "user")
+            self._set_status("paused" if s.status == "running" else s.status, data.cause or "user")
         elif ctype == "_auto_pause":
             # The last client left. Resume by itself when one comes back.
             if not self.connections and s.status == "running":
@@ -843,6 +843,8 @@ class SessionRunner:
         elif ctype == "control.resume":
             if s.status == "awaiting_message":
                 return  # nothing to resume: the discussion goes on with the learner's message
+            if data.cause == "tutorial" and s.status != "paused":
+                return  # the guide only undoes its own pause
             self._error_hold = False
             self._auto_paused = False
             if self._step_credit and self._step_credit_at is None:
@@ -851,7 +853,7 @@ class SessionRunner:
                 self._track_invite_skipped("skip")
                 s.invited_turn_id = None
                 self._open_gate_now()
-            self._set_status("running", "user")
+            self._set_status("running", data.cause or "user")
             self._wake.set()
         elif ctype == "control.step":
             self._error_hold = False

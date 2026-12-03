@@ -796,3 +796,31 @@ async def test_a_draft_emptied_after_the_end_does_not_hold_the_reopen(tmp_path, 
         assert [r["payload"]["via"] for r in of(rows, "typing_hold_ended")] == ["ended"]
     finally:
         await registry.stop()
+
+
+async def test_the_classroom_guide_pauses_with_its_own_cause(tmp_path, store):
+    registry = SessionRegistry(make_settings(tmp_path, pace_base_seconds=0.05), store, fast_mock())
+    try:
+        runner = registry.create("x", "ko")
+        c = Client(runner)
+        await to_discussion(c)
+        c.send("control.pause", cause="tutorial")
+        await c.until("status.changed", lambda d: d["status"] == "paused")
+        c.send("control.resume", cause="tutorial")
+        await c.until("status.changed", lambda d: d["status"] == "running")
+        rows = await store.list_usage(runner.session.id)
+        assert of(rows, "paused")[-1]["payload"]["cause"] == "tutorial"
+        assert of(rows, "resumed")[-1]["payload"]["cause"] == "tutorial"
+    finally:
+        await registry.stop()
+
+
+async def test_the_guide_never_passes_on_an_invitation(registry: SessionRegistry, store):
+    runner = registry.create("x", "ko")
+    c = Client(runner)
+    await to_discussion(c)
+    await c.until("user.invited")
+    c.send("control.resume", cause="tutorial")  # the guide closed while the tutor waits: nothing to undo
+    assert await c.quiet("status.changed", 0.3)
+    assert runner.session.status == "waiting_user"
+    assert not of(await store.list_usage(runner.session.id), "tutor_invite_skipped")

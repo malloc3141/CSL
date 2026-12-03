@@ -4,6 +4,7 @@ import { useI18n } from "@/i18n";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { CSSProperties, KeyboardEvent, PointerEvent } from "react";
 import { useRouter } from "next/navigation";
+import { CircleHelp } from "lucide-react";
 import styled from "styled-components";
 import { Button, ButtonLink, Navbar } from "@/common/components";
 import {
@@ -16,6 +17,8 @@ import { DiscussionControls } from "@/features/chat/components/DiscussionControl
 import { UnderstandingPanel } from "@/features/chat/components/UnderstandingPanel";
 import { ChatEmptyState } from "@/features/chat/components/ChatStyles";
 import { SetupDetailsDialog } from "@/features/chat/components/SetupDetailsDialog";
+import { ClassroomGuide } from "@/features/chat/components/ClassroomGuide";
+import { useLeaveWarning } from "@/features/chat/useLeaveWarning";
 import { PostSurveyDialog } from "@/features/survey/components/PostSurveyDialog";
 import type { PostSurveyAnswers } from "@/features/survey/components/PostSurveyDialog";
 
@@ -75,12 +78,19 @@ const Goal = styled.div`
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  button {
+  & > span {
+    display: flex;
     flex: none;
+    gap: 4px;
     margin-left: auto;
+  }
+  button {
+    display: inline-flex;
+    align-items: center;
     padding: 6px 12px;
     font-size: 13px;
   }
+  button[aria-label] { padding: 6px 8px; } /* the guide's icon button */
   @media (max-width: 760px) {
     padding-left: 0;
     border-left: 0;
@@ -138,6 +148,25 @@ function readPrefs(): Prefs {
   }
 }
 
+// Set once this browser has shown the classroom guide: it opens by itself only the first time.
+const GUIDE_KEY = "csl.classroomGuideSeen";
+
+function guideSeen(): boolean {
+  try {
+    return localStorage.getItem(GUIDE_KEY) !== null;
+  } catch {
+    return true; // no storage: do not show it on every visit
+  }
+}
+
+function markGuideSeen() {
+  try {
+    localStorage.setItem(GUIDE_KEY, "1");
+  } catch {
+    // no storage
+  }
+}
+
 function latestVersions(snapshot: SessionSnapshot): Record<string, number> {
   return Object.fromEntries(
     Object.entries(snapshot.states).map(([id, versions]) => [id, versions[versions.length - 1]?.version ?? 0]),
@@ -188,9 +217,9 @@ export default function ChatPage() {
   // closed) or Next hides it (another page, or this tab's next session), an open panel is logged as closed
   // and a draft as abandoned (via "page_left"); when it is shown again with either still there, they are
   // logged as opened / started again (via "page_shown").
-  const pageState = useRef({ selected, draft, snapshot, log: actions.log });
+  const pageState = useRef({ selected, draft, snapshot, log: actions.log, actions });
   useEffect(() => {
-    pageState.current = { selected, draft, snapshot, log: actions.log };
+    pageState.current = { selected, draft, snapshot, log: actions.log, actions };
   });
   useEffect(() => {
     if (!sessionId) return;
@@ -265,9 +294,44 @@ export default function ChatPage() {
     }
   }, [phase, sessionId, router]);
 
+  // The classroom guide: opens by itself in the first discussion this browser shows, and from its "?" button.
+  // The discussion is paused while it is open (usage log: paused / resumed with cause "tutorial"): as soon as
+  // it runs, since a page that was just opened may still be in the pause of the previous page's disconnect.
+  const [guide, setGuide] = useState<{ first: boolean } | null>(null);
+  const [guideChecked, setGuideChecked] = useState(false);
+  const guideHandled = useRef<typeof guide>(null);
+  const guideShownAt = useRef<number | null>(null);
+  const guidePaused = useRef(false);
+  useEffect(() => {
+    if (!guide || guideHandled.current === guide) return; // also when Next shows the hidden page again
+    guideHandled.current = guide;
+    guideShownAt.current = Date.now();
+    guidePaused.current = false;
+    markGuideSeen();
+    pageState.current.log("tutorial_shown", { first: guide.first });
+  }, [guide]);
+  useEffect(() => {
+    if (!guide || guidePaused.current || status !== "running" || connection !== "open") return;
+    guidePaused.current = true;
+    pageState.current.actions.pause("tutorial");
+  }, [guide, status, connection]);
+
+  // Leaving without "End discussion": ask first, then point at the button.
+  const [endReminder, setEndReminder] = useState<number | null>(null);
+  useLeaveWarning(phase === "discussion", t("leaveConfirm"), () => setEndReminder((n) => (n ?? 0) + 1));
+  useEffect(() => {
+    if (endReminder === null) return;
+    const timer = window.setTimeout(() => setEndReminder(null), 8000);
+    return () => window.clearTimeout(timer);
+  }, [endReminder]);
+
   // Whatever had already changed when the page opened is not news.
   if (snapshot && seen === null) setSeen(latestVersions(snapshot));
   if (phase === "discussion" && sessionId && sawDiscussionIn !== sessionId) setSawDiscussionIn(sessionId);
+  if (!guideChecked && hydrated && phase === "discussion") {
+    setGuideChecked(true);
+    if (!guideSeen()) setGuide({ first: true });
+  }
 
   if (sessionId === null || (sessionId && !snapshot && connection === "closed")) {
     return (
@@ -419,6 +483,19 @@ export default function ChatPage() {
     setPref({ panelWidth: limitWidth(width + (event.key === "ArrowLeft" ? PANEL_STEP : -PANEL_STEP)) });
   };
 
+  const openGuide = () => setGuide({ first: false });
+  const closeGuide = (via: "button" | "escape") => {
+    if (!guide) return;
+    const shownAt = guideShownAt.current;
+    const paused = guidePaused.current;
+    actions.log("tutorial_closed", {
+      via, shown_s: shownAt === null ? null : (Date.now() - shownAt) / 1000, paused,
+    });
+    if (paused && status === "paused") actions.resume("tutorial");
+    guidePaused.current = false;
+    setGuide(null);
+  };
+
   // "Updated after turn N" in the panel leads to the message that caused the change.
   const jumpTo = (turnId: string | null) => {
     if (!turnId) return;
@@ -435,13 +512,25 @@ export default function ChatPage() {
           <h1>{t("learningGoal")}</h1>
           <p title={goal}>{goal}</p>
           {snapshot && (
-            <Button variant="ghost" aria-haspopup="dialog" onClick={() => setupDialog.current?.showModal()}>
-              {t("viewSetupDetails")}
-            </Button>
+            <span>
+              <Button variant="ghost" aria-haspopup="dialog" onClick={() => setupDialog.current?.showModal()}>
+                {t("viewSetupDetails")}
+              </Button>
+              <Button
+                variant="ghost"
+                aria-haspopup="dialog"
+                aria-label={t("guideOpen")}
+                title={t("guideOpen")}
+                onClick={openGuide}
+              >
+                <CircleHelp size={16} aria-hidden="true" />
+              </Button>
+            </span>
           )}
         </Goal>
       </Navbar>
       {snapshot && <SetupDetailsDialog dialogRef={setupDialog} snapshot={snapshot} />}
+      <ClassroomGuide open={guide !== null} paused={status === "paused"} onClose={closeGuide} />
       <Classroom
         ref={classroom}
         $panelOpen={panelOpen}
@@ -506,6 +595,7 @@ export default function ChatPage() {
             onResume={actions.resume}
             onEnd={actions.end}
             onReopen={actions.reopen}
+            endReminder={endReminder}
           />
         </ChatConversation>
         {panelOpen ? (
