@@ -56,7 +56,9 @@ from .protocol import (
     Status,
     StatusChanged,
     TurnCancelled,
+    TypingChanged,
     UserInvited,
+    UserMessage,
     Wire,
 )
 from .session import Session, current_session, new_id
@@ -192,6 +194,7 @@ class SessionRunner:
         self._committing = False
         self._error_hold = False
         self._auto_paused = False
+        self._typing_connections: set[Connection] = set()
         session.log = lambda type_, data: self.emit(type_, data, broadcast=False)
         # Usage log (docs/USAGE_LOG.md). The learner's nickname, set by the registry.
         self.nickname: Optional[str] = None
@@ -276,6 +279,8 @@ class SessionRunner:
                     self._log_left(time.time(), self.session.turn_count, conn.close_code),
                     name=f"session-left-{self.session.id}",
                 )
+        if conn in self._typing_connections:
+            self.inbox.put_nowait(("typing.changed", (conn, TypingChanged(active=False))))
 
     # ------------------------------------------------------------------ usage log
 
@@ -330,11 +335,16 @@ class SessionRunner:
             turn_index=turn_index,
         )
 
-    def submit(self, type_: str, data: Wire) -> None:
+    def submit(self, type_: str, data: Wire, conn: Optional[Connection] = None) -> None:
         """Queue a validated client command."""
         self.last_activity = time.time()
+        if isinstance(data, TypingChanged):
+            self.inbox.put_nowait((type_, (conn, data)))
+            return
         self.emit(f"client.{type_}", data, broadcast=False)
         self.inbox.put_nowait((type_, data))
+        if conn is not None and isinstance(data, UserMessage) and data.text.strip():
+            self.inbox.put_nowait(("typing.changed", (conn, TypingChanged(active=False))))
 
     def _save(self) -> None:
         s = self.session
@@ -559,7 +569,7 @@ class SessionRunner:
             # Only a discussion can be reopened: not a session ended (from /dev) before its classroom existed.
             if s.phase == "ended" and s.participants:
                 self._reopen()
-        elif ctype in ("ui.event", "_auto_pause", "_auto_resume"):
+        elif ctype in ("ui.event", "typing.changed", "_auto_pause", "_auto_resume"):
             pass  # ui.event is only logged (in submit)
         else:
             self._error("invalid_command", f"'{ctype}' is not valid in phase '{s.phase}'.")
@@ -763,7 +773,8 @@ class SessionRunner:
                         turn_task = None
                     self._set_phase("ended", "turn_limit")
                     break
-                if turn_task is None and s.status not in ("waiting_user", "awaiting_message") and not self._error_hold:
+                if (turn_task is None and not self._typing_connections
+                        and s.status not in ("waiting_user", "awaiting_message") and not self._error_hold):
                     turn_task = asyncio.create_task(self._agent_turn())
                 if get_task is None:
                     get_task = asyncio.create_task(self.inbox.get())
@@ -779,6 +790,11 @@ class SessionRunner:
                         await self._abort_turn(turn_task)
                         turn_task = None
                     await self._handle_discussion_command(ctype, data)
+                    # Cancel buffered generation while keeping a visible turn intact.
+                    if (ctype == "typing.changed" and self._typing_connections
+                            and turn_task is not None and s.active_turn is None and not self._committing):
+                        await self._abort_turn(turn_task)
+                        turn_task = None
         finally:
             for task in (turn_task, get_task):
                 if task is not None and not task.done():
@@ -797,6 +813,15 @@ class SessionRunner:
             await self._handle_common(ctype, data)
         elif ctype == "user.message":
             await self._on_user_message(data)
+        elif ctype == "typing.changed":
+            conn, typing = data
+            if typing.active and conn in self.connections:
+                self._typing_connections.add(conn)
+            elif conn in self._typing_connections:
+                self._typing_connections.remove(conn)
+                if (typing.immediate and not self._typing_connections
+                        and s.status == "running" and s.pace.auto):
+                    self._open_gate_now()
         elif ctype == "control.pause":
             self._auto_paused = False
             self._set_status("paused" if s.status == "running" else s.status, "user")

@@ -379,6 +379,7 @@ export default function Home() {
       const pipeline = new URLSearchParams(window.location.search).get("pipeline");
       const code = accessCode.trim();
       const created = await createSession({
+        userId: user?.userId ?? null,
         topic: value,
         language: discussionLanguage,
         accessCode: code || null,

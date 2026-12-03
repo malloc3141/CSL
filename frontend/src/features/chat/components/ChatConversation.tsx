@@ -66,6 +66,27 @@ const Notice = styled.p`
   font-size: 13px;
 `;
 
+const TypingNotice = styled.div`
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+  margin-top: 6px;
+  color: ${({ theme }) => theme.colors.GRAY[500]};
+  font-size: 13px;
+`;
+
+const ContinueButton = styled.button`
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+  cursor: pointer;
+`;
+
 type ChatConversationProps = {
   children: ReactNode;
   messages: Message[];
@@ -77,6 +98,10 @@ type ChatConversationProps = {
   draft: string;
   waiting: boolean;
   canSend: boolean;
+  typingHeld: boolean;
+  onContinue: () => void;
+  onCompositionStart: () => void;
+  onCompositionEnd: (value: string) => void;
   onOpenUnderstanding: (id: string) => void;
   onDraftChange: (draft: string) => void;
   onSubmit: () => void;
@@ -84,7 +109,8 @@ type ChatConversationProps = {
 
 export function ChatConversation({
   children, messages, active, snapshot, flash, bottom, errorMessage, draft, waiting, canSend,
-  onOpenUnderstanding, onDraftChange, onSubmit,
+  onOpenUnderstanding, onDraftChange, onSubmit, typingHeld, onContinue,
+  onCompositionStart, onCompositionEnd,
 }: ChatConversationProps) {
   const { t } = useI18n();
   const participants = snapshot?.participants ?? [];
@@ -137,13 +163,24 @@ export function ChatConversation({
           <div ref={bottom} />
         </MessageList>
       </Messages>
-      <Composer
-        value={draft}
-        onChange={onDraftChange}
-        placeholder={waiting ? t("explainUnderstanding") : t("joinDiscussion")}
-        disabled={!canSend}
-        onSubmit={onSubmit}
-      />
+      <div>
+        <Composer
+          multiline
+          value={draft}
+          onChange={onDraftChange}
+          onCompositionStart={onCompositionStart}
+          onCompositionEnd={onCompositionEnd}
+          placeholder={waiting ? t("explainUnderstanding") : t("joinDiscussion")}
+          disabled={!canSend}
+          onSubmit={onSubmit}
+        />
+        {typingHeld ? (
+          <TypingNotice>
+            <span role="status">{t("typingHoldDescription")}</span>
+            <ContinueButton type="button" onClick={onContinue}>{t("continueNow")}</ContinueButton>
+          </TypingNotice>
+        ) : null}
+      </div>
     </Conversation>
   );
 }

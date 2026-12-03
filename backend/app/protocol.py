@@ -279,6 +279,11 @@ class UserMessage(Wire):
     client_message_id: Optional[str] = Field(default=None, max_length=64)
 
 
+class TypingChanged(Wire):
+    active: bool
+    immediate: bool = False
+
+
 class SetPace(Wire):
     auto: Optional[bool] = None
     speed: Optional[float] = Field(default=None, ge=0.25, le=4.0)
@@ -310,6 +315,7 @@ CLIENT_COMMANDS: dict[str, type[Wire]] = {
     "init.finish": Empty,
     "discussion.start": StartDiscussion,
     "user.message": UserMessage,
+    "typing.changed": TypingChanged,
     "control.pause": Empty,
     "control.resume": Empty,
     "control.step": Empty,

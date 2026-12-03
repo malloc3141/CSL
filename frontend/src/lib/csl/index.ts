@@ -8,9 +8,9 @@ export {
   fetchSession,
   fetchUserSessions,
   sessionSocketUrl,
-  signIn,
 } from "./api";
-export { getCurrentUser, signOut, useCurrentUser } from "./currentUser";
+export { useCurrentUser } from "./currentUser";
+export { signIn, signOut } from "./userActions";
 export {
   forgetSession,
   rememberSession,

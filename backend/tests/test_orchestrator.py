@@ -131,6 +131,43 @@ async def test_pause_holds_the_next_turn(tmp_path, store):
         await registry.stop()
 
 
+async def test_typing_cancels_buffered_generation_until_released(tmp_path, store):
+    pipeline = fast_mock()
+    original_speak = pipeline.speak
+    buffering = asyncio.Event()
+    cancelled = asyncio.Event()
+    calls = 0
+
+    async def speak(session, decision, out):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            buffering.set()
+            try:
+                await asyncio.sleep(30)
+            finally:
+                cancelled.set()
+        await original_speak(session, decision, out)
+
+    pipeline.speak = speak
+    registry = SessionRegistry(make_settings(tmp_path, pace_base_seconds=10), store, pipeline)
+    try:
+        runner = registry.create("x", "en")
+        client = Client(runner)
+        await to_discussion(client)
+        await client.until("message.completed")
+        await asyncio.wait_for(buffering.wait(), 1)
+        client.send("typing.changed", active=True)
+        await asyncio.wait_for(cancelled.wait(), 1)
+        assert await client.quiet("turn.started", 0.1)
+        assert calls == 2
+
+        client.send("typing.changed", active=False, immediate=True)
+        assert (await client.until("message.completed", timeout=1))["message"]["turnNumber"] == 2
+    finally:
+        await registry.stop()
+
+
 async def test_disconnect_pauses_and_reconnect_resumes(tmp_path, store):
     settings = make_settings(tmp_path, pace_base_seconds=0.05)
     registry = SessionRegistry(settings, store, fast_mock())

@@ -43,7 +43,7 @@ class Client:
         runner.attach(self.conn)
 
     def send(self, type_: str, **data: Any) -> None:
-        self.runner.submit(type_, CLIENT_COMMANDS[type_].model_validate(data))
+        self.runner.submit(type_, CLIENT_COMMANDS[type_].model_validate(data), self.conn)
 
     async def next(self, timeout: float = 3.0) -> dict[str, Any]:
         event = await asyncio.wait_for(self.conn.queue.get(), timeout)

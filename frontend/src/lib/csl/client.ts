@@ -8,11 +8,13 @@ export interface SessionClientState {
   /** null until the first snapshot arrives. */
   snapshot: SessionSnapshot | null;
   connection: ConnectionState;
+  /** Whether this socket has requested a typing hold. */
+  typingHeld: boolean;
   /** Last error event from the server; cleared when the session moves on. */
   error: ErrorEvent | null;
 }
 
-export const IDLE_STATE: SessionClientState = { snapshot: null, connection: "idle", error: null };
+export const IDLE_STATE: SessionClientState = { snapshot: null, connection: "idle", typingHeld: false, error: null };
 
 // Usage-log events waiting for the socket (backend/docs/USAGE_LOG.md). Kept in sessionStorage so that they
 // survive a reload and the step from / to /chat; capped so that a long outage cannot fill it.
@@ -86,13 +88,19 @@ export class SessionClient {
     const socket = this.socket;
     this.socket = null;
     socket?.close();
-    this.update({ connection: "closed" });
+    this.update({ connection: "closed", typingHeld: false });
   }
 
   /** Returns false if the socket is not open (the command is dropped). */
   send(command: ClientCommand): boolean {
     if (this.socket?.readyState !== WebSocket.OPEN) return false;
+    if (command.type === "typing.changed" && command.data.active === this.state.typingHeld) return true;
     this.socket.send(JSON.stringify(command));
+    if (command.type === "typing.changed") {
+      this.update({ typingHeld: command.data.active });
+    } else if (command.type === "user.message" && command.data.text.trim() && this.state.typingHeld) {
+      this.update({ typingHeld: false });
+    }
     return true;
   }
 
@@ -167,12 +175,12 @@ export class SessionClient {
       if (event.code === 4403 || event.code === 4404) {
         // origin not allowed / no such session: retrying will not help
         this.stopped = true;
-        this.update({ connection: "closed" });
+        this.update({ connection: "closed", typingHeld: false });
         return;
       }
       this.attempt += 1;
       if (opened) this.droppedAt ??= Date.now(); // a first connection that failed did not drop
-      this.update({ connection: "reconnecting" });
+      this.update({ connection: "reconnecting", typingHeld: false });
       this.timer = setTimeout(() => this.open(), Math.min(500 * 2 ** this.attempt, 8000));
     };
   }

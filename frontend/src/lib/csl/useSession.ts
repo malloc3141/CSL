@@ -39,6 +39,8 @@ export function useCslSession(sessionId: string | null) {
       /** Say something in the discussion. Allowed at any time; interrupts the agents. */
       say: (text: string, clientMessageId?: string) =>
         client?.send({ type: "user.message", data: { text, clientMessageId } }),
+      setTyping: (active: boolean, immediate = false) =>
+        client?.send({ type: "typing.changed", data: { active, immediate } }),
       pause: () => client?.send({ type: "control.pause" }),
       /** Continue after a pause or an error, or pass on the tutor's invitation. */
       resume: () => client?.send({ type: "control.resume" }),

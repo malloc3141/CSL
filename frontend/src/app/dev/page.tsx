@@ -209,7 +209,7 @@ function StartForm() {
       (sessions) => {
         if (alive) setMine({ userId, sessions });
       },
-      () => {}, // an unknown user is signed out by fetchUserSessions itself
+      () => {}, // keep the list empty if it could not be loaded
     );
     return () => {
       alive = false;
@@ -220,7 +220,8 @@ function StartForm() {
     setSigningIn(true);
     setLoginError(null);
     try {
-      await signIn(nickname);
+      const result = await signIn(nickname);
+      if ("error" in result) throw new Error(result.error);
       setNickname("");
     } catch (cause) {
       setLoginError(cause instanceof Error ? cause.message : String(cause));
@@ -250,6 +251,7 @@ function StartForm() {
     setCreateError(null);
     try {
       const created = await createSession({
+        userId: user?.userId ?? null,
         topic,
         language,
         accessCode: free ? null : accessCode || null,
@@ -330,9 +332,9 @@ function StartForm() {
                 <Meta style={{ flex: 1 }}>
                   {t("signedInAs", { name: user.name })}
                 </Meta>
-                <Button variant="ghost" onClick={signOut}>
-                  {t("signOut")}
-                </Button>
+                <form action={signOut}>
+                  <Button type="submit" variant="ghost">{t("signOut")}</Button>
+                </form>
               </Row>
               <Meta>{t("accountNote")}</Meta>
             </>

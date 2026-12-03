@@ -6,6 +6,8 @@ import { Providers } from "@/lib/providers";
 import { I18nProvider } from "@/i18n";
 import { defaultLocale } from "@/i18n/config";
 import { getUserLocale } from "@/i18n/locale";
+import { CurrentUserProvider } from "@/lib/csl/currentUser";
+import { getCurrentUser } from "@/lib/csl/serverUser";
 import "./globals.css";
 
 const geistSans = Geist({
@@ -24,8 +26,12 @@ export const metadata: Metadata = {
 };
 
 async function LocalizedContent({ children }: { children: ReactNode }) {
-  const locale = await getUserLocale();
-  return <I18nProvider locale={locale}>{children}</I18nProvider>;
+  const [locale, user] = await Promise.all([getUserLocale(), getCurrentUser().catch(() => null)]);
+  return (
+    <I18nProvider locale={locale}>
+      <CurrentUserProvider user={user}>{children}</CurrentUserProvider>
+    </I18nProvider>
+  );
 }
 
 export default function RootLayout({ children }: LayoutProps<"/">) {

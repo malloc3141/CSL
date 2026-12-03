@@ -108,6 +108,11 @@ export interface UserMessage {
   clientMessageId?: string | null;
 }
 
+export interface TypingChanged {
+  active: boolean;
+  immediate?: boolean;
+}
+
 export interface SetPace {
   auto?: boolean | null;
   speed?: number | null;
@@ -337,6 +342,7 @@ export type ClientCommand =
   | { type: "init.finish"; data?: Empty }
   | { type: "discussion.start"; data: StartDiscussion }
   | { type: "user.message"; data: UserMessage }
+  | { type: "typing.changed"; data: TypingChanged }
   | { type: "control.pause"; data?: Empty }
   | { type: "control.resume"; data?: Empty }
   | { type: "control.step"; data?: Empty }

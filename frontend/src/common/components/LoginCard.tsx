@@ -77,10 +77,12 @@ export function LoginCard({
         setBusy(true);
         setError(null);
         try {
-          await signIn(name);
+          const result = await signIn(name);
+          if ("error" in result) throw new Error(result.error);
           onSignedIn?.();
         } catch (cause) {
           setError(cause instanceof Error ? cause.message : String(cause));
+        } finally {
           setBusy(false);
         }
       }}
