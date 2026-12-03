@@ -39,7 +39,9 @@ const PARTS = [
 type Part = (typeof PARTS)[number]["part"];
 // "apart": no free place beside the part; the note is elsewhere, numbered like a badge on the part.
 type Note = { x: number; y: number; side: Side | "apart"; arrow: number };
-type Layout = { holes: { part: Part; box: Box }[]; notes: Partial<Record<Part, Note>>; listed: Part[]; bar: number };
+// A soft hole (the empty message list) is shown clear, but notes may lie on it: there is nothing to hide.
+type Hole = { part: Part; box: Box; soft?: true };
+type Layout = { holes: Hole[]; notes: Partial<Record<Part, Note>>; listed: Part[]; bar: number };
 
 const NARROW = 760; // the page's own stacked layout: no room for notes beside the parts
 const MOST_APART = 2; // more notes away from their parts than this, and the list reads better
@@ -66,10 +68,10 @@ const boxOf = (element: Element): Box => {
 };
 
 // One message stands for the discussion: one fully in view near the middle of the list, preferably one with an
-// "understanding changed" note under it. With no message yet, the empty list itself.
-function messageElement(): Element[] {
+// "understanding changed" note under it. With no message yet, the empty list itself (`soft`).
+function messageElement(): { elements: Element[]; soft?: true } {
   const log = document.querySelector('[data-guide="messages"]');
-  if (!log) return [];
+  if (!log) return { elements: [] };
   const area = log.getBoundingClientRect();
   const middle = area.top + area.height / 2;
   const shown = [...log.querySelectorAll('[data-guide="message"]')]
@@ -78,7 +80,7 @@ function messageElement(): Element[] {
       const rect = element.getBoundingClientRect();
       return rect.height > 0 && rect.top >= area.top && rect.bottom <= area.bottom;
     });
-  if (shown.length === 0) return [log];
+  if (shown.length === 0) return { elements: [log], soft: true };
   const distance = (element: Element) => {
     const rect = element.getBoundingClientRect();
     return Math.abs(rect.top + rect.height / 2 - middle);
@@ -86,19 +88,24 @@ function messageElement(): Element[] {
   const nearest = (elements: Element[]) =>
     elements.reduce((best, element) => (distance(element) < distance(best) ? element : best));
   const withNote = shown.filter((element) => element.querySelector("button") && distance(element) < area.height / 4);
-  return [nearest(withNote.length > 0 ? withNote : shown)];
+  return { elements: [nearest(withNote.length > 0 ? withNote : shown)] };
 }
 
 // The clear areas of a part: its visible elements, one area per row.
-function holesOf(part: Part): Box[] {
-  const elements = part === "messages" ? messageElement() : [...document.querySelectorAll(`[data-guide="${part}"]`)];
+function holesOf(part: Part): Hole[] {
+  const { elements, soft } =
+    part === "messages" ? messageElement() : { elements: [...document.querySelectorAll(`[data-guide="${part}"]`)] };
   const rows: Box[] = [];
   for (const box of elements.map(boxOf).filter((b) => b.w > 0 && b.h > 0).sort((a, b) => a.y - b.y || a.x - b.x)) {
     const row = rows.findIndex((r) => box.y < r.y + r.h && r.y < box.y + box.h);
     if (row >= 0) rows[row] = union(rows[row], box);
     else rows.push(box);
   }
-  return rows.map((r) => ({ x: r.x - PAD, y: r.y - PAD, w: r.w + 2 * PAD, h: r.h + 2 * PAD }));
+  return rows.map((r) => ({
+    part,
+    box: { x: r.x - PAD, y: r.y - PAD, w: r.w + 2 * PAD, h: r.h + 2 * PAD },
+    ...(soft ? { soft } : {}),
+  }));
 }
 
 // Positions from lo to hi, nearest to `from` first.
@@ -148,7 +155,7 @@ function arrowAt(side: Side, note: Box, target: Box): number {
 }
 
 function layOut(view: Size, bar: Box, sizes: Partial<Record<Part, Size>>): Layout {
-  const holes = PARTS.flatMap(({ part }) => holesOf(part).map((box) => ({ part, box })));
+  const holes = PARTS.flatMap(({ part }) => holesOf(part));
   const taken: Box[] = [bar];
   const notes: Layout["notes"] = {};
   const waiting: { part: Part; target: Box; size: Size; free: (box: Box, apart?: boolean) => boolean }[] = [];
@@ -160,7 +167,7 @@ function layOut(view: Size, bar: Box, sizes: Partial<Record<Part, Size>>): Layou
     // A note beside its part cannot cover it; one placed apart must not either.
     const free = (box: Box, apart = false) =>
       taken.every((other) => !overlaps(box, other, EDGE)) &&
-      holes.every((hole) => (hole.part === part && !apart) || !overlaps(box, hole.box, 2));
+      holes.every((hole) => (hole.part === part && !apart) || hole.soft || !overlaps(box, hole.box, 2));
     let note: Note | null = null;
     for (const spot of spots) {
       const at = spotsFor(spot, target, size, view).find(({ x, y }) => free({ x, y, ...size }));
