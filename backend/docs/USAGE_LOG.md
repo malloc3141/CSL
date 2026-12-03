@@ -154,3 +154,7 @@ uv run python scripts/usage_report.py --db data/csl.db --exclude 팀원1 팀원2
 On the live server, copy the database first (it is owned by `csl` and in WAL mode):
 `sudo -u csl sqlite3 /path/to/csl.db ".backup /tmp/csl-copy.db"`, then run the script on the copy.
 Column definitions: the docstring of `scripts/usage_report.py`.
+
+The survey answers alone can be read without the script: the "Surveys" tab of `/admin` (`GET /api/admin/surveys`)
+lists every session of the log with its last pre and post survey. It excludes nobody, so team members' test
+sessions are in it.

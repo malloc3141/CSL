@@ -16,7 +16,7 @@ import sqlite3
 import threading
 import time
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Optional, Sequence
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS sessions (
@@ -289,13 +289,21 @@ class Store:
             self._db.execute(sql, args)
             self._db.commit()
 
-    async def list_usage(self, session_id: Optional[str] = None) -> list[dict[str, Any]]:
-        """Usage-log rows (docs/USAGE_LOG.md), oldest first; all sessions if `session_id` is None."""
+    async def list_usage(
+        self, session_id: Optional[str] = None, event_types: Optional[Sequence[str]] = None
+    ) -> list[dict[str, Any]]:
+        """Usage-log rows (docs/USAGE_LOG.md), oldest first; all sessions if `session_id` is None, and only the
+        given event types if `event_types` is set."""
         await self.flush()
         sql = "SELECT session_id, nickname, event_type, payload, client_ts, server_ts, turn_index FROM usage_events"
+        where: list[str] = []
         args: tuple = ()
         if session_id is not None:
-            sql, args = sql + " WHERE session_id = ?", (session_id,)
+            where, args = where + ["session_id = ?"], args + (session_id,)
+        if event_types is not None:
+            where, args = where + [f"event_type IN ({','.join('?' * len(event_types))})"], args + tuple(event_types)
+        if where:
+            sql += " WHERE " + " AND ".join(where)
         rows = await asyncio.to_thread(self._query, sql + " ORDER BY id", args)
         return [
             {

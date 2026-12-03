@@ -2,7 +2,7 @@
 
 import { LanguageButton } from "@/common/components/Navbar";
 import { useI18n } from "@/i18n";
-// Admin page: LLM usage and cost, runtime model switch, session history.
+// Admin page: LLM usage and cost, runtime model switch, session history, survey answers.
 // Talks to /api/admin/* (backend/app/admin.py) with the server's ADMIN_TOKEN.
 
 import { useCallback, useEffect, useState } from "react";
@@ -12,6 +12,7 @@ import { AdminAuthError, adminApi } from "@/lib/csl";
 import type { ModelConfig } from "@/lib/csl";
 import { ModelTab } from "./ModelTab";
 import { SessionsTab } from "./SessionsTab";
+import { SurveysTab } from "./SurveysTab";
 import { UsageTab } from "./UsageTab";
 import { Card, ErrorText, Heading, Input, Label, Meta, Row, errorMessage } from "./ui";
 
@@ -20,6 +21,7 @@ const TABS = [
   { id: "usage", label: "usage" },
   { id: "model", label: "models" },
   { id: "sessions", label: "sessions" },
+  { id: "surveys", label: "surveys" },
 ] as const;
 type Tab = (typeof TABS)[number]["id"];
 
@@ -160,6 +162,7 @@ export default function AdminPage() {
       {tab === "usage" ? <UsageTab token={token} apiKeySet={config.apiKeySet} /> : null}
       {tab === "model" ? <ModelTab token={token} config={config} onChange={setConfig} /> : null}
       {tab === "sessions" ? <SessionsTab token={token} /> : null}
+      {tab === "surveys" ? <SurveysTab token={token} /> : null}
     </Page>
   );
 }

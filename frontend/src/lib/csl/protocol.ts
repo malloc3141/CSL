@@ -200,6 +200,26 @@ export interface AdminSessionDetail {
   live: boolean;
 }
 
+export interface AdminSurveyRow {
+  sessionId: string;
+  nickname: string | null;
+  topic: string | null;
+  language: string | null;
+  pipeline: string | null;
+  startedAt: number;
+  endReason: string | null;
+  preUnderstanding: number | null;
+  postAnswered: boolean;
+  postUnderstanding: number | null;
+  postDiscovered: number | null;
+  postReuse: number | null;
+  postExplanation: string;
+  postComment: string;
+  postAnsweredAt: number | null;
+  postRounds: number;
+  postSkipped: boolean;
+}
+
 export interface UsageReport {
   total: UsageBucket;
   byModel: UsageBucket[];

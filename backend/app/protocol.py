@@ -443,6 +443,35 @@ class AdminSessionDetail(Wire):
     live: bool
 
 
+class AdminSurveyRow(Wire):
+    """The survey answers of one session of the usage log (docs/USAGE_LOG.md). As in scripts/usage_report.py,
+    the last pre survey and the last post survey sent count."""
+
+    session_id: str
+    nickname: Optional[str] = None
+    topic: Optional[str] = None
+    language: Optional[str] = None
+    pipeline: Optional[str] = None
+    # server time of session_start
+    started_at: float
+    # reason of the last session_end ("completed", "user_ended", "left"); None if the discussion never ended
+    end_reason: Optional[str] = None
+    # 1-5; None = not answered (or not a number from 1 to 5)
+    pre_understanding: Optional[int] = None
+    post_answered: bool = False
+    post_understanding: Optional[int] = None
+    post_discovered: Optional[int] = None
+    post_reuse: Optional[int] = None
+    post_explanation: str = ""
+    post_comment: str = ""
+    # server time of that post survey
+    post_answered_at: Optional[float] = None
+    # ends of the discussion (rounds) that have an answered post survey
+    post_rounds: int = 0
+    # the post survey was skipped and never answered
+    post_skipped: bool = False
+
+
 class UsageBucket(Wire):
     """LLM usage summed over a group of `llm.call` events (one model, one day, or all)."""
 
@@ -528,6 +557,7 @@ REST_MODELS: list[type[Wire]] = [
     SessionSummary,
     AdminSessionRow,
     AdminSessionDetail,
+    AdminSurveyRow,
     UsageReport,
     ModelConfig,
     ModelConfigUpdate,

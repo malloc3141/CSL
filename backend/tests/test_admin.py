@@ -122,6 +122,48 @@ def test_usage_sessions_and_history(tmp_path):
         assert not http.get("/api/admin/sessions", headers=AUTH).json()[0]["live"]
 
 
+def test_surveys_lists_the_last_answers_of_each_usage_log_session(tmp_path):
+    with TestClient(make_app(tmp_path)) as http:
+        assert http.get("/api/admin/surveys").status_code == 401
+        store = http.app.state.store
+
+        def log(sid, event_type, payload, client_ts, server_ts, nickname="민수"):
+            store.log_usage(sid, nickname, event_type, payload, client_ts, server_ts, None)
+
+        # Answered: the pre survey was sent twice, the discussion ended twice (one reopen), both ends answered.
+        log("a", "session_start", {"topic": "계절", "language": "ko", "pipeline": "csl"}, None, 100.0, nickname=None)
+        log("a", "pre_survey", {"understanding": 1, "focus": "f"}, 10.0, 110.0)
+        log("a", "pre_survey", {"understanding": 2, "focus": "f"}, 11.0, 111.0)
+        log("a", "tab_hidden", {}, 12.0, 112.0)
+        log("a", "session_end", {"reason": "completed"}, None, 200.0)
+        log("a", "post_survey", {"understanding": 3, "discovered": 4, "reuse": 5, "explanation": "old", "comment": "",
+                                 "round": 0}, 20.0, 210.0)
+        log("a", "session_end", {"reason": "user_ended"}, None, 300.0)
+        log("a", "post_survey", {"understanding": 4, "discovered": 5, "reuse": 9, "explanation": "축이 기울어서",
+                                 "comment": "좋았어요", "round": 1}, 30.0, 310.0)
+        # Skipped, with values a browser should never send.
+        log("b", "session_start", {"topic": "t", "language": "en", "pipeline": "csl-init"}, None, 400.0, nickname=None)
+        log("b", "pre_survey", {"understanding": "5"}, 40.0, 410.0, nickname=None)
+        log("b", "session_end", {"reason": "left"}, None, 420.0, nickname=None)
+        log("b", "post_survey_skipped", {"via": "button", "round": 0}, 43.0, 430.0, nickname=None)
+        # Still in the discussion; and a session from before the usage log (no session_start) is left out.
+        log("c", "session_start", {"topic": "t2", "language": "en", "pipeline": "mock"}, None, 500.0)
+        log("d", "post_survey", {"understanding": 3}, 50.0, 510.0)
+
+        rows = http.get("/api/admin/surveys", headers=AUTH).json()
+        assert [r["sessionId"] for r in rows] == ["c", "b", "a"]  # newest first
+        c, b, a = rows
+        assert a == {
+            "sessionId": "a", "nickname": "민수", "topic": "계절", "language": "ko", "pipeline": "csl",
+            "startedAt": 100.0, "endReason": "user_ended", "preUnderstanding": 2, "postAnswered": True,
+            "postUnderstanding": 4, "postDiscovered": 5, "postReuse": None, "postExplanation": "축이 기울어서",
+            "postComment": "좋았어요", "postAnsweredAt": 310.0, "postRounds": 2, "postSkipped": False,
+        }
+        assert b["nickname"] is None and b["preUnderstanding"] is None and b["endReason"] == "left"
+        assert b["postSkipped"] and not b["postAnswered"] and b["postRounds"] == 0 and b["postExplanation"] == ""
+        assert c["endReason"] is None and c["preUnderstanding"] is None and not c["postAnswered"] and not c["postSkipped"]
+
+
 def test_usage_without_key_skips_openrouter(tmp_path, fake_openrouter):
     app = create_app(make_settings(tmp_path, admin_token="s3cret"), fast_mock())
     with TestClient(app) as http:

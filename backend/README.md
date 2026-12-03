@@ -20,7 +20,7 @@ browser ── REST + WebSocket ──> FastAPI (one process)
 | `app/config.py` | Every setting, with its default. |
 | `app/main.py` | REST + WebSocket endpoints, access code, rate limit. |
 | `app/users.py` | Nickname login and a user's session list. |
-| `app/admin.py` | Admin API for the frontend's `/admin` page: usage and cost, runtime model switch, session history, event export. |
+| `app/admin.py` | Admin API for the frontend's `/admin` page: usage and cost, runtime model switch, session history, event export, survey answers. |
 | `app/openrouter.py` | OpenRouter model list (prices) and key spend, for the admin page. |
 | `app/pipeline/base.py` | The interface the agent code implements. |
 | `app/pipeline/mock.py` | Scripted lo-fi scenario, no LLM. For frontend work and tests. |

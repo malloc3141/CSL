@@ -4,6 +4,7 @@ import { API_URL } from "./api";
 import type {
   AdminSessionDetail,
   AdminSessionRow,
+  AdminSurveyRow,
   ModelConfig,
   ModelConfigUpdate,
   ModelInfo,
@@ -53,6 +54,8 @@ export const adminApi = {
   sessions: (token: string) => adminFetch<AdminSessionRow[]>(token, "/sessions"),
   session: (token: string, sessionId: string) =>
     adminFetch<AdminSessionDetail>(token, `/sessions/${encodeURIComponent(sessionId)}`),
+  /** Survey answers of the user study, one row per session of the usage log, newest first. */
+  surveys: (token: string) => adminFetch<AdminSurveyRow[]>(token, "/surveys"),
   events: (token: string, sessionId: string) =>
     adminFetch<AdminEvent[]>(token, `/sessions/${encodeURIComponent(sessionId)}/events`),
 };

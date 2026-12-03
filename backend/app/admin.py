@@ -3,6 +3,7 @@
     GET  /api/admin/sessions                 every stored session, with LLM cost
     GET  /api/admin/sessions/{id}            snapshot (messages, states) + pipeline scratch
     GET  /api/admin/sessions/{id}/events     raw event log
+    GET  /api/admin/surveys                  pre and post survey answers, one row per session of the usage log
     GET  /api/admin/usage?tzOffset=540       LLM usage (tokens, cost, prompt-cache hit rate) by model and
                                              day, plus the OpenRouter key's spend
     GET  /api/admin/config                   models in use
@@ -27,6 +28,7 @@ from .llm import effective_models, model_override, set_model_override
 from .protocol import (
     AdminSessionDetail,
     AdminSessionRow,
+    AdminSurveyRow,
     ModelConfig,
     ModelConfigUpdate,
     SessionSnapshot,
@@ -96,6 +98,68 @@ def _group(
     return {k: a.done() for k, a in accs.items()}
 
 
+SURVEY_EVENTS = ("session_start", "session_end", "pre_survey", "post_survey", "post_survey_skipped")
+
+
+def _score(value: Any) -> Optional[int]:
+    """A survey rating as stored by the browser: a whole number from 1 to 5, else None."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value != int(value):
+        return None
+    return int(value) if 1 <= value <= 5 else None
+
+
+def _str(value: Any) -> Optional[str]:
+    return value if isinstance(value, str) and value else None
+
+
+def survey_rows(events: list[dict[str, Any]]) -> list[AdminSurveyRow]:
+    """One row per session that has a session_start, newest first. `events`: Store.list_usage rows of the
+    SURVEY_EVENTS types, oldest first. Payloads come from the browser unchecked, so every value is checked here."""
+    by_session: dict[str, list[dict[str, Any]]] = {}
+    for e in events:
+        by_session.setdefault(e["session_id"], []).append(e)
+    rows: list[AdminSurveyRow] = []
+    for sid, evs in by_session.items():
+        start = next((e for e in evs if e["event_type"] == "session_start"), None)
+        if start is None:
+            continue
+
+        def of(event_type: str) -> list[dict[str, Any]]:
+            # By the browser's clock, in arrival order where it is equal or missing: the last one is the last sent.
+            found = [e for e in evs if e["event_type"] == event_type]
+            return sorted(found, key=lambda e: e["client_ts"] if isinstance(e["client_ts"], (int, float)) else 0.0)
+
+        p0 = start["payload"]
+        row = AdminSurveyRow(
+            session_id=sid,
+            nickname=next((e["nickname"] for e in evs if _str(e["nickname"])), None),
+            topic=_str(p0.get("topic")),
+            language=_str(p0.get("language")),
+            pipeline=_str(p0.get("pipeline")),
+            started_at=start["server_ts"],
+        )
+        ends = [e for e in evs if e["event_type"] == "session_end"]
+        if ends:
+            row.end_reason = _str(ends[-1]["payload"].get("reason"))
+        pre, post = of("pre_survey"), of("post_survey")
+        if pre:
+            row.pre_understanding = _score(pre[-1]["payload"].get("understanding"))
+        if post:
+            p = post[-1]["payload"]
+            row.post_answered = True
+            row.post_understanding = _score(p.get("understanding"))
+            row.post_discovered = _score(p.get("discovered"))
+            row.post_reuse = _score(p.get("reuse"))
+            row.post_explanation = _str(p.get("explanation")) or ""
+            row.post_comment = _str(p.get("comment")) or ""
+            row.post_answered_at = post[-1]["server_ts"]
+            rounds = (e["payload"].get("round") for e in post)
+            row.post_rounds = len({r if isinstance(r, int) and not isinstance(r, bool) else 0 for r in rounds})
+        row.post_skipped = not post and any(e["event_type"] == "post_survey_skipped" for e in evs)
+        rows.append(row)
+    return sorted(rows, key=lambda r: r.started_at, reverse=True)
+
+
 def admin_router(settings: Settings) -> APIRouter:
     def require_admin(authorization: Optional[str] = Header(default=None)) -> None:
         token = settings.admin_token
@@ -157,6 +221,11 @@ def admin_router(settings: Settings) -> APIRouter:
     @router.get("/sessions/{session_id}/events")
     async def session_events(session_id: str, request: Request) -> list[dict[str, Any]]:
         return await request.app.state.store.list_events(session_id)
+
+    @router.get("/surveys")
+    async def surveys(request: Request) -> list[dict[str, Any]]:
+        events = await request.app.state.store.list_usage(event_types=SURVEY_EVENTS)
+        return [row.wire() for row in survey_rows(events)]
 
     @router.get("/usage")
     async def usage(request: Request, tz_offset: int = Query(default=0, alias="tzOffset", ge=-720, le=840)) -> dict[str, Any]:
