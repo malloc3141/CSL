@@ -36,7 +36,7 @@ const Classroom = styled.main<{ $panelOpen: boolean }>`
   /* --panel-width is set once the learner has dragged the panel's edge; until then the defaults apply. */
   grid-template-columns: 150px minmax(0, 1fr) ${({ $panelOpen }) =>
     $panelOpen && `clamp(${PANEL_MIN}px, var(--panel-width, 300px), ${PANEL_MAX_VW}vw)`};
-  grid-template-rows: auto minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
   flex: 1;
   min-height: 0;
   @media (max-width: 1000px) {
@@ -45,31 +45,52 @@ const Classroom = styled.main<{ $panelOpen: boolean }>`
   }
   @media (max-width: 760px) {
     grid-template-columns: 110px minmax(0, 1fr);
-    grid-template-rows: auto minmax(320px, 1fr) ${({ $panelOpen }) => $panelOpen && "auto"};
+    grid-template-rows: minmax(320px, 1fr) ${({ $panelOpen }) => $panelOpen && "auto"};
     overflow-y: auto;
   }
 `;
 
-const Goal = styled.header`
-  grid-column: 2 / -1;
-  padding: 18px 24px;
-  border-bottom: 1px solid ${({ theme }) => theme.colors.GRAY[200]};
-  & > div {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    flex-wrap: wrap;
-    gap: 8px 16px;
-    margin-bottom: 8px;
+// The learning goal, in the top bar: one line, the full text in its tooltip and in the setup details.
+const Goal = styled.div`
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  flex: 1;
+  padding-left: 16px;
+  border-left: 1px solid ${({ theme }) => theme.colors.GRAY[200]};
+  h1 {
+    flex: none;
+    margin: 0;
+    color: ${({ theme }) => theme.colors.SLATE[600]};
+    font-size: 13px;
+    font-weight: 600;
   }
-  h1 { margin: 0; font-size: 16px; }
-  & > p { margin: 0; font-size: 15px; overflow-wrap: anywhere; }
+  p {
+    min-width: 0;
+    margin: 0;
+    overflow: hidden;
+    font-size: 15px;
+    font-weight: 600;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  button {
+    flex: none;
+    margin-left: auto;
+    padding: 6px 12px;
+    font-size: 13px;
+  }
+  @media (max-width: 760px) {
+    padding-left: 0;
+    border-left: 0;
+  }
 `;
 
 // Sits on the panel's left border, in the same grid cell, so it stays put while the panel scrolls.
 const Resizer = styled.div`
   grid-column: 3;
-  grid-row: 2;
+  grid-row: 1;
   justify-self: start;
   z-index: 1;
   width: 11px;
@@ -271,6 +292,7 @@ export default function ChatPage() {
   const waiting = status === "waiting_user";
   const awaiting = phase === "discussion" && status === "awaiting_message";
   const running = phase === "discussion" && status === "running" && connection === "open";
+  const goal = snapshot?.focus ?? snapshot?.topic ?? "…";
 
   const canHoldForTyping = running && pace?.auto === true;
 
@@ -408,7 +430,18 @@ export default function ChatPage() {
 
   return (
     <Screen>
-      <Navbar />
+      <Navbar compact>
+        <Goal>
+          <h1>{t("learningGoal")}</h1>
+          <p title={goal}>{goal}</p>
+          {snapshot && (
+            <Button variant="ghost" aria-haspopup="dialog" onClick={() => setupDialog.current?.showModal()}>
+              {t("viewSetupDetails")}
+            </Button>
+          )}
+        </Goal>
+      </Navbar>
+      {snapshot && <SetupDetailsDialog dialogRef={setupDialog} snapshot={snapshot} />}
       <Classroom
         ref={classroom}
         $panelOpen={panelOpen}
@@ -421,18 +454,6 @@ export default function ChatPage() {
           versionOf={versionOf}
           onSelect={(id) => openPanel(id, "list")}
         />
-        <Goal>
-          <div>
-            <h1>{t("learningGoal")}</h1>
-            {snapshot && (
-              <Button variant="ghost" aria-haspopup="dialog" onClick={() => setupDialog.current?.showModal()}>
-                {t("viewSetupDetails")}
-              </Button>
-            )}
-          </div>
-          <p>{snapshot?.focus ?? snapshot?.topic ?? "…"}</p>
-          {snapshot && <SetupDetailsDialog dialogRef={setupDialog} snapshot={snapshot} />}
-        </Goal>
         <ChatConversation
           messages={messages}
           active={active}

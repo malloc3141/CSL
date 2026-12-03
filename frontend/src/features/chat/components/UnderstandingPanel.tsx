@@ -11,7 +11,7 @@ import { ChatCheckbox, ChatEmptyState } from "./ChatStyles";
 
 const Understanding = styled.aside`
   grid-column: 3;
-  grid-row: 2;
+  grid-row: 1;
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -28,7 +28,7 @@ const Understanding = styled.aside`
   ul { margin: 0; padding-left: 18px; font-size: 14px; line-height: 1.6; }
   @media (max-width: 760px) {
     grid-column: 2;
-    grid-row: 3;
+    grid-row: 2;
     min-height: 180px;
     border-top: 1px solid ${({ theme }) => theme.colors.GRAY[200]};
     border-left: 0;

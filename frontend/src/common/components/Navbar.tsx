@@ -2,25 +2,42 @@
 
 import { useI18n } from "@/i18n";
 import { useTransition } from "react";
+import type { ReactNode } from "react";
 import Link from "next/link";
 import { Languages, UserRound } from "lucide-react";
 import styled from "styled-components";
 import { useCurrentUser } from "@/lib/csl";
 
-const Navigation = styled.nav`
+const Navigation = styled.nav<{ $compact: boolean }>`
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 24px;
-  min-height: 72px;
-  padding: 12px 24px;
+  gap: ${({ $compact }) => ($compact ? "8px 16px" : "24px")};
+  min-height: ${({ $compact }) => ($compact ? "56px" : "72px")};
+  padding: ${({ $compact }) => ($compact ? "6px 16px 6px 24px" : "12px 24px")};
   border-bottom: 1px solid ${({ theme }) => theme.colors.GRAY[200]};
   background: ${({ theme }) => theme.colors.WHITE};
+  @media (max-width: 760px) {
+    flex-wrap: wrap;
+  }
 `;
 
-const Brand = styled(Link)`
+// Page content in the bar itself (the classroom's learning goal), between the brand and the actions. On a
+// narrow screen it takes a line of its own under them.
+const Middle = styled.div`
+  display: flex;
+  flex: 1;
+  align-items: center;
+  min-width: 0;
+  @media (max-width: 760px) {
+    order: 1;
+    flex-basis: 100%;
+  }
+`;
+
+const Brand = styled(Link)<{ $compact: boolean }>`
   color: ${({ theme }) => theme.colors.GRAY[900]};
-  font-size: 24px;
+  font-size: ${({ $compact }) => ($compact ? "20px" : "24px")};
   font-weight: 700;
   letter-spacing: -0.5px;
   text-decoration: none;
@@ -82,6 +99,10 @@ export type NavbarProps = {
   /** Default: open My page (which asks for a nickname when nobody is signed in). */
   onProfileClick?: () => void;
   onLanguageClick?: () => void;
+  /** A lower bar, for pages that need the height (the classroom). */
+  compact?: boolean;
+  /** Shown in the bar between the brand and the actions. */
+  children?: ReactNode;
 };
 
 export function LanguageButton({ onClick }: { onClick?: () => void }) {
@@ -102,7 +123,7 @@ export function LanguageButton({ onClick }: { onClick?: () => void }) {
   );
 }
 
-export function Navbar({ onProfileClick, onLanguageClick }: NavbarProps) {
+export function Navbar({ onProfileClick, onLanguageClick, compact = false, children }: NavbarProps) {
   const { t } = useI18n();
   const user = useCurrentUser();
   const profileLabel = user ? t("myPageUser", { name: user.name }) : t("signIn");
@@ -114,8 +135,9 @@ export function Navbar({ onProfileClick, onLanguageClick }: NavbarProps) {
   );
 
   return (
-    <Navigation aria-label={t("navigation")}>
-      <Brand href="/" aria-label={t("home")}>CSL</Brand>
+    <Navigation aria-label={t("navigation")} $compact={compact}>
+      <Brand href="/" aria-label={t("home")} $compact={compact}>CSL</Brand>
+      {children !== undefined && <Middle>{children}</Middle>}
       <Actions>
         {onProfileClick ? (
           <ProfileButton type="button" aria-label={profileLabel} title={profileLabel} onClick={onProfileClick}>
