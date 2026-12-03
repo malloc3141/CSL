@@ -202,3 +202,28 @@ async def test_strict_setup_chat_question_does_not_announce_the_classroom(settin
     assert without_closing_remark("Tell me how that part connects.") == "Tell me how that part connects."
     long_tail = "Why? " + "Then describe, step by step and in your own words, everything that happens to the light after that. " * 2
     assert without_closing_remark(long_tail) == long_tail
+
+
+async def test_classroom_without_usable_peers_is_asked_once_more(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from app.pipeline.base import PipelineError
+    from app.session import Session
+
+    good = {"focus": "Why?", "tutor": {"reference": REFERENCE}, "peers": [{"name": "Min", "beliefs": []}]}
+    client = AsyncMock()
+    # Valid JSON both times, but the first reply's peers are not a list of objects (seen live: no peers).
+    client.complete_json.side_effect = [{"focus": "Why?", "peers": {"Min": {"beliefs": []}}}, good]
+    monkeypatch.setattr(llm_module, "_llm", client)
+    classroom = await BaselinePipeline().build_classroom(Session("s", "Seasons", "en", 60))
+    assert [p.name for p in classroom.participants] == ["Tutor", "Min"]
+    assert client.complete_json.await_count == 2
+    first, second = client.complete_json.await_args_list
+    assert first.args == second.args and first.kwargs == second.kwargs  # the same request again
+
+    # Twice without peers: the error the orchestrator reports (recoverable: the learner can retry).
+    client.complete_json.reset_mock()
+    client.complete_json.side_effect = [{"focus": "Why?"}, {"focus": "Why?", "peers": []}]
+    with pytest.raises(PipelineError, match="no peers"):
+        await BaselinePipeline().build_classroom(Session("s", "Seasons", "en", 60))
+    assert client.complete_json.await_count == 2
