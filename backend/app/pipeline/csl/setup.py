@@ -94,7 +94,8 @@ async def init_turn(session: Session, out: TextSink) -> InitResult:
     if settled:
         scratch["settled_at"] = replies
     await out.write(text)
-    return InitResult(done=False)
+    # Not settled: this message asks the learner to narrow the topic (or lists examples they asked for).
+    return InitResult(done=False, topic_rejected=not settled)
 
 
 async def build_classroom(session: Session) -> Classroom:

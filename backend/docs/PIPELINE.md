@@ -56,9 +56,9 @@ imports and has the five methods; a registration that fails that test is not dep
 
 | Method | Called | Returns |
 | --- | --- | --- |
-| `init_turn` | Once at the start, then after each learner reply in the setup chat | Write the guide's message to `out`. `InitResult(done=True)` ends the chat |
+| `init_turn` | Once at the start, then after each learner reply in the setup chat | Write the guide's message to `out`. `InitResult(done=True)` ends the chat. Set `topic_rejected=True` when the message asks the learner to narrow a topic that is too broad: it only writes a `topic_rejected` row to the usage log (`docs/USAGE_LOG.md`) |
 | `build_classroom` | After the setup chat | `Classroom(participants, states, focus)`: one tutor, the peers, each peer's initial `KnowledgeState` |
-| `select_speaker` | Before every agent turn | `SpeakerDecision(agent_id=...)`. `invite_user=True` makes the server wait for the learner's explanation after this utterance. `end=True` ends the discussion |
+| `select_speaker` | Before every agent turn | `SpeakerDecision(agent_id=...)`. `invite_user=True` makes the server wait for the learner's explanation after this utterance. `end=True` ends the discussion. The learner can reopen an ended discussion (`session.reopen`); an `end=True` right after that, before any new message, does not end it again but waits for the learner's message (status `awaiting_message`), so a pipeline needs no reopen logic of its own (`session.reopens` and `session.reopened_at_turn` are there if it wants some) |
 | `speak` | Right after `select_speaker` | Write the utterance to `out` (`await out.write(chunk)`; streaming or all at once) |
 | `update_states` | Exactly once after every message that entered the discussion, agent or learner | The peers whose state changed, each as a complete new `KnowledgeState` |
 

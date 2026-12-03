@@ -10,10 +10,13 @@ export function applyEvent(state: SessionSnapshot | null, event: ServerEvent): S
   if (!state) return state;
 
   switch (event.type) {
-    case "phase.changed":
+    case "phase.changed": {
+      // A reopen raises the turn limit and counts up reopens; both come with the phase change.
+      const counts = { turnLimit: event.data.turnLimit ?? state.turnLimit, reopens: event.data.reopens ?? state.reopens };
       return event.data.phase === "ended"
-        ? { ...state, phase: "ended", activeTurn: null, invitedTurnId: null }
-        : { ...state, phase: event.data.phase, language: event.data.language ?? state.language };
+        ? { ...state, ...counts, phase: "ended", activeTurn: null, invitedTurnId: null }
+        : { ...state, ...counts, phase: event.data.phase, language: event.data.language ?? state.language };
+    }
 
     case "status.changed":
       return {

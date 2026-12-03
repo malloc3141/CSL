@@ -284,18 +284,26 @@ class BaselinePipeline:
         system = system_template.format(n=n, lang=LANG[session.language], explanation=explanation)
         if peer_rules:
             system += "\n" + peer_rules
-        data = await get_llm().complete_json(
-            [
-                {"role": "system", "content": system},
-                {
-                    "role": "user",
-                    "content": f"Topic: {session.topic}\n\nSetup chat:\n{_render(session.init_transcript)}",
-                },
-            ],
-            temperature=0.6,
-        )
-        peers = [p for p in data.get("peers") or [] if isinstance(p, dict)][:n]
-        if not peers:
+        messages = [
+            {"role": "system", "content": system},
+            {
+                "role": "user",
+                "content": f"Topic: {session.topic}\n\nSetup chat:\n{_render(session.init_transcript)}",
+            },
+        ]
+        # Asked once more when the reply is valid JSON without usable peers: the model now and then writes a
+        # whole classroom whose peers are missing or not in the schema's shape (claude-haiku-5.5, 2026-12-03),
+        # and the next try is usually fine. Only the failing case pays for the second call.
+        for attempt in range(1, 3):
+            data = await get_llm().complete_json(messages, temperature=0.6)
+            peers = [p for p in data.get("peers") or [] if isinstance(p, dict)][:n]
+            if peers:
+                break
+            log.warning(
+                "session %s: classroom generation returned no peers (attempt %d; keys %s, peers %s)",
+                session.id, attempt, sorted(data), type(data.get("peers")).__name__,
+            )
+        else:
             raise PipelineError("classroom generation returned no peers")
         participants = [Participant(id="tutor", role="tutor", name="Tutor")]
         states: dict[str, KnowledgeState] = {}

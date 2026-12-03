@@ -37,6 +37,9 @@ class InitResult:
     # True once the initialization chat has what it needs; the orchestrator
     # then calls build_classroom.
     done: bool
+    # Usage log only (docs/USAGE_LOG.md): this message asks the learner to narrow
+    # a topic that is too broad (csl-init's setup chat). Changes nothing else.
+    topic_rejected: bool = False
 
 
 @dataclass

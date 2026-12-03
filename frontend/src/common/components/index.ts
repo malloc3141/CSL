@@ -11,3 +11,4 @@ export { LoginCard } from "./LoginCard";
 export type { LoginCardProps } from "./LoginCard";
 export { Navbar } from "./Navbar";
 export type { NavbarProps } from "./Navbar";
+export { RatingScale } from "./RatingScale";

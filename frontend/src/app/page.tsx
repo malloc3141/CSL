@@ -1,7 +1,7 @@
 "use client";
 
 import { useI18n } from "@/i18n";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useReducer, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { ArrowLeft, ArrowRight, ChevronDown, CornerDownLeft } from "lucide-react";
 import { ClassroomOverview } from "@/common/components/ClassroomOverview";
@@ -20,12 +20,16 @@ import {
 import {
   createSession,
   fetchHealth,
+  readSurveyRecord,
   setCurrentSessionId,
   useCslSession,
   useCurrentSessionId,
   useCurrentUser,
+  useTabVisibilityLog,
+  writeSurveyRecord,
 } from "@/lib/csl";
-import type { Language, Phase } from "@/lib/csl";
+import { PreSurvey } from "@/features/survey/components/PreSurvey";
+import type { Language, Phase, SurveyRecord } from "@/lib/csl";
 
 const Screen = styled.div`
   display: flex;
@@ -256,6 +260,11 @@ export default function Home() {
   const [createError, setCreateError] = useState<string | null>(null);
   // A step the learner went back to; forgotten as soon as the session moves to another phase.
   const [manual, setManual] = useState<{ phase: Phase | null; step: number } | null>(null);
+  // The pre-discussion survey answer given on this page (a reload finds it in readSurveyRecord).
+  const [preAnswer, setPreAnswer] = useState<SurveyRecord | null>(null);
+  // Another tab on the same session may confirm the answer: render again when the stored record changes.
+  const [, refreshSurvey] = useReducer((n: number) => n + 1, 0);
+  useTabVisibilityLog(actions.log, "start", Boolean(sessionId));
 
   const transcript = useRef<HTMLDivElement>(null);
   const phase = snapshot?.phase ?? null;
@@ -270,8 +279,14 @@ export default function Home() {
       setDraft("");
       setCreateError(null);
       setManual(null);
+      setPreAnswer(null);
     };
   }, [sessionId]);
+
+  useEffect(() => {
+    window.addEventListener("storage", refreshSurvey);
+    return () => window.removeEventListener("storage", refreshSurvey);
+  }, []);
 
   useEffect(() => {
     const element = transcript.current;
@@ -318,6 +333,37 @@ export default function Home() {
   };
 
   const shownTopic = snapshot?.topic ?? topic.trim();
+  // Asked once the setup chat is over (the classroom is being built or ready); required before the start. A
+  // choice only selects; "Next" confirms it once the classroom is ready (logged as pre_survey), and only then
+  // is the classroom overview with the peers' first ideas shown, so it cannot sway the rating.
+  const storedSurvey = sessionId ? readSurveyRecord(sessionId) : {};
+  const pre: SurveyRecord = storedSurvey.preConfirmed ? storedSurvey : { ...storedSurvey, ...preAnswer };
+  const preValue = pre.pre ?? null;
+  const preLocked = pre.preConfirmed === true;
+  const focus = snapshot?.focus ?? null;
+  const confirmedElsewhere = () => Boolean(sessionId && readSurveyRecord(sessionId).preConfirmed);
+  const answerPre = (value: number) => {
+    if (preLocked || confirmedElsewhere()) return refreshSurvey();
+    setPreAnswer({ pre: value });
+    if (sessionId) writeSurveyRecord(sessionId, { pre: value });
+  };
+  const confirmPre = () => {
+    if (preValue === null || preLocked || !sessionId) return;
+    if (confirmedElsewhere()) return refreshSurvey();
+    setPreAnswer({ pre: preValue, preConfirmed: true });
+    writeSurveyRecord(sessionId, { pre: preValue, preConfirmed: true });
+    actions.log("pre_survey", { understanding: preValue, focus });
+  };
+  const preSurvey = (
+    <PreSurvey
+      topic={shownTopic}
+      focus={focus}
+      value={preValue}
+      onChange={answerPre}
+      locked={preLocked}
+      confirmHint={phase === "ready" && !preLocked}
+    />
+  );
   const missing = Boolean(sessionId) && !snapshot && connection === "closed";
   const opening = Boolean(sessionId) && !snapshot && !missing;
   const initMessages = snapshot ? snapshot.messages.filter((message) => message.channel === "init") : [];
@@ -395,12 +441,19 @@ export default function Home() {
       ? creating || !discussionLanguage || !topic.trim()
       : phase === "init"
         ? connection !== "open"
-        : phase !== "ready" || connection !== "open";
+        : phase !== "ready" || connection !== "open" || preValue === null;
   const next = () => {
-    if (!atCurrent) return goTo(step + 1);
+    // Once the classroom is ready, "Next" with a chosen rating confirms it from either survey step.
+    if (!atCurrent && !(phase === "ready" && step === 1 && preValue !== null && !preLocked)) return goTo(step + 1);
     if (!sessionId) return void start();
     if (phase === "init") return void actions.finishInit(); // skip the rest of the setup chat
-    if (phase === "ready") actions.startDiscussion();
+    if (phase === "ready" && preValue !== null) {
+      if (!preLocked) {
+        confirmPre(); // the first "Next" confirms the rating and shows the classroom
+        return goTo(2);
+      }
+      actions.startDiscussion();
+    }
   };
 
   return (
@@ -520,7 +573,10 @@ export default function Home() {
                 />
               ) : null}
             </>
-          ) : step === 2 ? (
+          ) : step === 2 && preLocked ? (
+            // The classroom (and its peers' ideas) only after the confirmed self-rating, so it cannot sway it.
+            // Until then the last step shows the same view as the one before, in the same place, so a rating
+            // being chosen keeps its focus when the classroom becomes ready.
             <ClassroomOverview
               topic={shownTopic || t("defaultTopic")}
               participants={overview}
@@ -537,6 +593,7 @@ export default function Home() {
               ) : (
                 <Direction role="status">{t("classroomReady")}</Direction>
               )}
+              {phase === "building" || phase === "ready" ? preSurvey : null}
             </div>
           )}
           <Actions>
@@ -549,7 +606,7 @@ export default function Home() {
               title={atCurrent && phase === "init" ? t("skipSetup") : undefined}
               onClick={next}
             >
-              {step >= 2 ? t("startLearning") : t("next")}
+              {step >= 2 && preLocked ? t("startLearning") : t("next")}
               <ArrowRight size={16} aria-hidden="true" />
             </Button>
           </Actions>

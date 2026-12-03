@@ -3,11 +3,12 @@
 export const PROTOCOL_VERSION = 1;
 
 export type Phase = "init" | "building" | "ready" | "discussion" | "ended";
-export type Status = "running" | "paused" | "waiting_user";
+export type Status = "running" | "paused" | "waiting_user" | "awaiting_message";
 export type Role = "system" | "tutor" | "peer" | "user";
 export type Channel = "init" | "discussion";
 export type Accuracy = "correct" | "partial" | "incorrect";
 export type Language = "ko" | "en";
+export type ClientUsageEvent = "tab_hidden" | "tab_visible" | "ks_panel_opened" | "ks_panel_peer_switched" | "ks_panel_closed" | "input_started" | "input_abandoned" | "socket_reconnect" | "pre_survey" | "post_survey" | "post_survey_skipped";
 
 export interface SessionSnapshot {
   protocolVersion: number;
@@ -26,6 +27,8 @@ export interface SessionSnapshot {
   activeTurn: ActiveTurn | null;
   invitedTurnId: string | null;
   turnLimit: number;
+  reopens: number;
+  reopenedAtTurn: number | null;
   lastSeq: number;
   createdAt: number;
 }
@@ -34,6 +37,8 @@ export interface PhaseChanged {
   phase: Phase;
   language: Language | null;
   reason: string | null;
+  turnLimit: number | null;
+  reopens: number | null;
 }
 
 export interface StatusChanged {
@@ -111,6 +116,13 @@ export interface SetPace {
 export interface UiEvent {
   name: string;
   data?: Record<string, unknown>;
+}
+
+export interface LogEvent {
+  eventType: ClientUsageEvent;
+  payload?: Record<string, unknown>;
+  clientTs?: number | null;
+  turnIndex?: number | null;
 }
 
 export interface CreateSessionRequest {
@@ -330,5 +342,7 @@ export type ClientCommand =
   | { type: "control.step"; data?: Empty }
   | { type: "control.set_pace"; data: SetPace }
   | { type: "session.end"; data?: Empty }
+  | { type: "session.reopen"; data?: Empty }
   | { type: "ui.event"; data: UiEvent }
+  | { type: "log.event"; data: LogEvent }
   | { type: "ping"; data?: Empty };

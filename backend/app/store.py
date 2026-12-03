@@ -1,6 +1,7 @@
 """SQLite persistence: an append-only event log, the latest session snapshot, and the users.
 
 The event log is what you analyse after the deployment (who did what, when).
+`usage_events` is the usage log of the user study (docs/USAGE_LOG.md).
 The snapshot is what lets a session survive a server restart.
 `users` holds the nicknames learners sign in with; `sessions.user_id` says whose a session is.
 Writes are queued and flushed by one background task so that the event loop
@@ -10,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import sqlite3
 import threading
 import time
@@ -38,6 +40,18 @@ CREATE TABLE IF NOT EXISTS config (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+-- Usage log for the user study (docs/USAGE_LOG.md): raw events only, append-only.
+CREATE TABLE IF NOT EXISTS usage_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL,
+    nickname TEXT,
+    event_type TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    client_ts REAL,
+    server_ts REAL NOT NULL,
+    turn_index INTEGER
+);
+CREATE INDEX IF NOT EXISTS usage_events_session ON usage_events (session_id, id);
 CREATE TABLE IF NOT EXISTS users (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
@@ -88,6 +102,24 @@ class Store:
             ("event", (session_id, seq, ts, type_, json.dumps(data, ensure_ascii=False, default=str)))
         )
 
+    def log_usage(
+        self,
+        session_id: str,
+        nickname: Optional[str],
+        event_type: str,
+        payload: dict[str, Any],
+        client_ts: Optional[float],
+        server_ts: float,
+        turn_index: Optional[int],
+    ) -> None:
+        text = json.dumps(payload, ensure_ascii=False, default=str)
+        try:
+            text.encode("utf-8")
+        except UnicodeEncodeError:  # a lone surrogate from a browser's JSON: keep it as an escape instead
+            text = json.dumps(payload, ensure_ascii=True, default=str)
+        row = (session_id, nickname, event_type, text, client_ts, server_ts, turn_index)
+        self._queue.put_nowait(("usage", row))
+
     def save_session(
         self, session_id: str, topic: str, created_at: float, payload: str, user_id: Optional[str] = None
     ) -> None:
@@ -119,6 +151,17 @@ class Store:
                     self._db.execute(
                         "INSERT OR REPLACE INTO events (session_id, seq, ts, type, data) VALUES (?,?,?,?,?)", row
                     )
+                elif kind == "usage":
+                    try:
+                        self._db.execute(
+                            "INSERT INTO usage_events "
+                            "(session_id, nickname, event_type, payload, client_ts, server_ts, turn_index) "
+                            "VALUES (?,?,?,?,?,?,?)",
+                            row,
+                        )
+                    except (sqlite3.Error, OverflowError, UnicodeError, ValueError):
+                        # A usage row is the study's log, never the session: skip it, keep the rest of the batch.
+                        logging.getLogger("csl.store").warning("usage row skipped: %r", row[:3], exc_info=True)
                 else:
                     self._db.execute(
                         "INSERT INTO sessions (id, topic, created_at, updated_at, payload, user_id) "
@@ -245,6 +288,22 @@ class Store:
         with self._lock:
             self._db.execute(sql, args)
             self._db.commit()
+
+    async def list_usage(self, session_id: Optional[str] = None) -> list[dict[str, Any]]:
+        """Usage-log rows (docs/USAGE_LOG.md), oldest first; all sessions if `session_id` is None."""
+        await self.flush()
+        sql = "SELECT session_id, nickname, event_type, payload, client_ts, server_ts, turn_index FROM usage_events"
+        args: tuple = ()
+        if session_id is not None:
+            sql, args = sql + " WHERE session_id = ?", (session_id,)
+        rows = await asyncio.to_thread(self._query, sql + " ORDER BY id", args)
+        return [
+            {
+                "session_id": r[0], "nickname": r[1], "event_type": r[2], "payload": json.loads(r[3]),
+                "client_ts": r[4], "server_ts": r[5], "turn_index": r[6],
+            }
+            for r in rows
+        ]
 
     async def list_events(self, session_id: str) -> list[dict[str, Any]]:
         await self.flush()

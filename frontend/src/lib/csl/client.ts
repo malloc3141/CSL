@@ -1,5 +1,5 @@
 import { sessionSocketUrl } from "./api";
-import type { ClientCommand, ErrorEvent, ServerEvent, SessionSnapshot } from "./protocol";
+import type { ClientCommand, ClientUsageEvent, ErrorEvent, LogEvent, ServerEvent, SessionSnapshot } from "./protocol";
 import { applyEvent } from "./reducer";
 
 export type ConnectionState = "idle" | "connecting" | "open" | "reconnecting" | "closed";
@@ -13,6 +13,29 @@ export interface SessionClientState {
 }
 
 export const IDLE_STATE: SessionClientState = { snapshot: null, connection: "idle", error: null };
+
+// Usage-log events waiting for the socket (backend/docs/USAGE_LOG.md). Kept in sessionStorage so that they
+// survive a reload and the step from / to /chat; capped so that a long outage cannot fill it.
+const OUTBOX_KEY = "csl.usageOutbox.";
+const OUTBOX_MAX = 200;
+
+function readOutbox(sessionId: string): LogEvent[] {
+  try {
+    const parsed: unknown = JSON.parse(sessionStorage.getItem(OUTBOX_KEY + sessionId) ?? "[]");
+    return Array.isArray(parsed) ? (parsed as LogEvent[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeOutbox(sessionId: string, events: LogEvent[]): void {
+  try {
+    if (events.length) sessionStorage.setItem(OUTBOX_KEY + sessionId, JSON.stringify(events.slice(-OUTBOX_MAX)));
+    else sessionStorage.removeItem(OUTBOX_KEY + sessionId);
+  } catch {
+    // storage unavailable: queued events are lost, the session goes on
+  }
+}
 
 const CLEARS_ERROR = new Set<ServerEvent["type"]>([
   "session.snapshot",
@@ -34,6 +57,8 @@ export class SessionClient {
   private timer: ReturnType<typeof setTimeout> | undefined;
   private attempt = 0;
   private stopped = true;
+  /** When an open socket dropped (ms), for the socket_reconnect log event. */
+  private droppedAt: number | null = null;
 
   constructor(readonly sessionId: string) {}
 
@@ -56,6 +81,7 @@ export class SessionClient {
 
   close(): void {
     this.stopped = true;
+    this.droppedAt = null; // leaving on purpose: the next connect() is not a reconnect
     clearTimeout(this.timer);
     const socket = this.socket;
     this.socket = null;
@@ -70,6 +96,43 @@ export class SessionClient {
     return true;
   }
 
+  /**
+   * Record a usage-log event (backend/docs/USAGE_LOG.md). Sent now if the socket is open, otherwise queued
+   * and sent after the next (re)connect. Never throws and never waits: logging must not affect the session.
+   */
+  log(eventType: ClientUsageEvent, payload: Record<string, unknown> = {}): void {
+    try {
+      const messages = this.state.snapshot?.messages;
+      const event: LogEvent = {
+        eventType,
+        payload,
+        clientTs: Date.now() / 1000,
+        turnIndex: messages ? messages.filter((message) => message.channel === "discussion").length : null,
+      };
+      if (!this.sendLog(event)) writeOutbox(this.sessionId, [...readOutbox(this.sessionId), event]);
+    } catch {
+      // never let logging break the page
+    }
+  }
+
+  private sendLog(event: LogEvent): boolean {
+    if (this.socket?.readyState !== WebSocket.OPEN) return false;
+    try {
+      // "type" first: the server recognizes log frames by their start (LOG_FRAME_PREFIX in app/main.py).
+      this.socket.send(JSON.stringify({ type: "log.event", data: event }));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private flushOutbox(): void {
+    const queued = readOutbox(this.sessionId);
+    if (!queued.length) return;
+    const unsent = queued.filter((event) => !this.sendLog(event));
+    writeOutbox(this.sessionId, unsent);
+  }
+
   clearError(): void {
     if (this.state.error) this.update({ error: null });
   }
@@ -82,9 +145,17 @@ export class SessionClient {
   private open(): void {
     const socket = new WebSocket(sessionSocketUrl(this.sessionId));
     this.socket = socket;
+    let opened = false;
     socket.onopen = () => {
+      opened = true;
+      const attempts = this.attempt;
       this.attempt = 0;
       this.update({ connection: "open" });
+      this.flushOutbox();
+      if (this.droppedAt !== null) {
+        this.log("socket_reconnect", { attempts, offline_s: (Date.now() - this.droppedAt) / 1000 });
+        this.droppedAt = null;
+      }
     };
     socket.onmessage = (message) => {
       this.receive(JSON.parse(message.data as string) as ServerEvent);
@@ -100,6 +171,7 @@ export class SessionClient {
         return;
       }
       this.attempt += 1;
+      if (opened) this.droppedAt ??= Date.now(); // a first connection that failed did not drop
       this.update({ connection: "reconnecting" });
       this.timer = setTimeout(() => this.open(), Math.min(500 * 2 ** this.attempt, 8000));
     };
