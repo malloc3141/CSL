@@ -1,29 +1,303 @@
 "use client";
 
-import { useEffect, useId, useRef } from "react";
+import { useEffect, useId, useRef, useState } from "react";
+import type { CSSProperties } from "react";
 import styled from "styled-components";
 import { Button } from "@/common/components";
 import { useI18n } from "@/i18n";
 
-// The one-screen guide to the classroom: a sketch of the page with numbered parts, and what each part does.
+// The classroom guide: the page stays in view under a dim layer, its main parts are left clear, and a short note
+// sits beside each. The page marks the parts with data-guide="<part>" (several elements may share a part). The
+// guide measures them on every frame while it is open, so the notes follow the page: the discussion pauses as the
+// guide opens, and the controls change their labels and widths.
+// A note with no free place beside its part goes to the nearest free place, numbered like a badge on the part.
+// On a narrow screen, or when some note has no free place at all, every part is numbered instead and the notes
+// become a list in a card. That choice depends only on the page, never on what the guide draws, so it cannot stick.
 // Shown once on a learner's first visit (the page decides), and again from the "?" button.
 
+type Side = "below" | "above" | "left" | "right" | "inside";
+type Spot = { side: Side; align?: "end" };
+type Box = { x: number; y: number; w: number; h: number };
+type Size = { w: number; h: number };
+
+// Placed in this order, so an earlier part gets the better place; numbered in reading order (`n`).
+const PARTS = [
+  { part: "end", n: 6, title: "guideEndTitle", body: "guideEnd",
+    spots: [{ side: "below", align: "end" }, { side: "left" }, { side: "above", align: "end" }] },
+  { part: "controls", n: 2, title: "guideControlsTitle", body: "guideControls",
+    spots: [{ side: "below" }, { side: "right" }] },
+  { part: "participants", n: 1, title: "guideParticipantsTitle", body: "guideParticipants",
+    spots: [{ side: "right" }, { side: "below" }] },
+  { part: "input", n: 4, title: "guideInputTitle", body: "guideInput",
+    spots: [{ side: "above" }, { side: "above", align: "end" }] },
+  { part: "messages", n: 3, title: "guideMessagesTitle", body: "guideMessages",
+    spots: [{ side: "right" }, { side: "above" }, { side: "below" }, { side: "inside" }] },
+  { part: "panel", n: 5, title: "guidePanelTitle", body: "guidePanel",
+    spots: [{ side: "left" }, { side: "inside" }] },
+] as const satisfies readonly { part: string; n: number; title: string; body: string; spots: readonly Spot[] }[];
+
+type Part = (typeof PARTS)[number]["part"];
+// "apart": no free place beside the part; the note is elsewhere, numbered like a badge on the part.
+type Note = { x: number; y: number; side: Side | "apart"; arrow: number };
+type Layout = { holes: { part: Part; box: Box }[]; notes: Partial<Record<Part, Note>>; listed: Part[]; bar: number };
+
+const NARROW = 760; // the page's own stacked layout: no room for notes beside the parts
+const MOST_APART = 2; // more notes away from their parts than this, and the list reads better
+
+const PAD = 6; // clear space around a part
+const GAP = 12; // between a part and its note: the note's arrow sits in it
+const EDGE = 8; // from the screen's edges, and between notes
+const ARROW = 14; // a note overlaps its part by at least twice this along its side, so the arrow points at it
+const STEP = 8; // how far a note moves at a time while looking for a free place beside its part
+const APART_STEP = 16; // the same, for a note that goes anywhere on the screen
+
+const union = (a: Box, b: Box): Box => {
+  const x = Math.min(a.x, b.x);
+  const y = Math.min(a.y, b.y);
+  return { x, y, w: Math.max(a.x + a.w, b.x + b.w) - x, h: Math.max(a.y + a.h, b.y + b.h) - y };
+};
+
+const overlaps = (a: Box, b: Box, margin: number) =>
+  a.x < b.x + b.w + margin && b.x < a.x + a.w + margin && a.y < b.y + b.h + margin && b.y < a.y + a.h + margin;
+
+const boxOf = (element: Element): Box => {
+  const rect = element.getBoundingClientRect();
+  return { x: Math.round(rect.x), y: Math.round(rect.y), w: Math.round(rect.width), h: Math.round(rect.height) };
+};
+
+// One message stands for the discussion: one fully in view near the middle of the list, preferably one with an
+// "understanding changed" note under it. With no message yet, the empty list itself.
+function messageElement(): Element[] {
+  const log = document.querySelector('[data-guide="messages"]');
+  if (!log) return [];
+  const area = log.getBoundingClientRect();
+  const middle = area.top + area.height / 2;
+  const shown = [...log.querySelectorAll('[data-guide="message"]')]
+    .map((line) => line.firstElementChild ?? line) // the bubble and its notes, not the whole row
+    .filter((element) => {
+      const rect = element.getBoundingClientRect();
+      return rect.height > 0 && rect.top >= area.top && rect.bottom <= area.bottom;
+    });
+  if (shown.length === 0) return [log];
+  const distance = (element: Element) => {
+    const rect = element.getBoundingClientRect();
+    return Math.abs(rect.top + rect.height / 2 - middle);
+  };
+  const nearest = (elements: Element[]) =>
+    elements.reduce((best, element) => (distance(element) < distance(best) ? element : best));
+  const withNote = shown.filter((element) => element.querySelector("button") && distance(element) < area.height / 4);
+  return [nearest(withNote.length > 0 ? withNote : shown)];
+}
+
+// The clear areas of a part: its visible elements, one area per row.
+function holesOf(part: Part): Box[] {
+  const elements = part === "messages" ? messageElement() : [...document.querySelectorAll(`[data-guide="${part}"]`)];
+  const rows: Box[] = [];
+  for (const box of elements.map(boxOf).filter((b) => b.w > 0 && b.h > 0).sort((a, b) => a.y - b.y || a.x - b.x)) {
+    const row = rows.findIndex((r) => box.y < r.y + r.h && r.y < box.y + box.h);
+    if (row >= 0) rows[row] = union(rows[row], box);
+    else rows.push(box);
+  }
+  return rows.map((r) => ({ x: r.x - PAD, y: r.y - PAD, w: r.w + 2 * PAD, h: r.h + 2 * PAD }));
+}
+
+// Positions from lo to hi, nearest to `from` first.
+function scan(from: number, lo: number, hi: number): number[] {
+  if (lo > hi) return [];
+  const start = Math.min(Math.max(from, lo), hi);
+  const out = [start];
+  for (let d = STEP; start - d >= lo || start + d <= hi; d += STEP) {
+    if (start + d <= hi) out.push(start + d);
+    if (start - d >= lo) out.push(start - d);
+  }
+  return out;
+}
+
+// Where a note of `size` can go on one side of `target`, best first (inside the screen; free or not).
+function spotsFor({ side, align }: Spot, target: Box, { w, h }: Size, view: Size): { x: number; y: number }[] {
+  if (side === "below" || side === "above") {
+    const y = side === "below" ? target.y + target.h + GAP : target.y - GAP - h;
+    if (y < EDGE || y + h > view.h - EDGE) return [];
+    const lo = Math.max(EDGE, target.x + 2 * ARROW - w);
+    const hi = Math.min(view.w - EDGE - w, target.x + target.w - 2 * ARROW);
+    return scan(align === "end" ? target.x + target.w - w : target.x, lo, hi).map((x) => ({ x, y }));
+  }
+  if (side === "left" || side === "right") {
+    const x = side === "right" ? target.x + target.w + GAP : target.x - GAP - w;
+    if (x < EDGE || x + w > view.w - EDGE) return [];
+    const lo = Math.max(EDGE, target.y + 2 * ARROW - h);
+    const hi = Math.min(view.h - EDGE - h, target.y + target.h - 2 * ARROW);
+    return scan(target.y, lo, hi).map((y) => ({ x, y }));
+  }
+  if (w > target.w - 2 * EDGE) return [];
+  const x = target.x + (target.w - w) / 2;
+  const lo = Math.max(EDGE, target.y + EDGE);
+  const hi = Math.min(view.h - EDGE - h, target.y + target.h - EDGE - h);
+  return scan(lo, lo, hi).map((y) => ({ x, y }));
+}
+
+// Where along its side the note's arrow points: the middle of what the note and its part share.
+function arrowAt(side: Side, note: Box, target: Box): number {
+  if (side === "inside") return 0;
+  const along = side === "below" || side === "above";
+  const start = along ? note.x : note.y;
+  const length = along ? note.w : note.h;
+  const from = Math.max(start, along ? target.x : target.y);
+  const to = Math.min(start + length, along ? target.x + target.w : target.y + target.h);
+  return Math.round(Math.min(Math.max((from + to) / 2 - start, ARROW), length - ARROW));
+}
+
+function layOut(view: Size, bar: Box, sizes: Partial<Record<Part, Size>>): Layout {
+  const holes = PARTS.flatMap(({ part }) => holesOf(part).map((box) => ({ part, box })));
+  const taken: Box[] = [bar];
+  const notes: Layout["notes"] = {};
+  const waiting: { part: Part; target: Box; size: Size; free: (box: Box, apart?: boolean) => boolean }[] = [];
+  for (const { part, spots } of PARTS) {
+    const own = holes.filter((hole) => hole.part === part).map((hole) => hole.box);
+    const size = sizes[part];
+    if (own.length === 0 || !size) continue;
+    const target = own.reduce(union);
+    // A note beside its part cannot cover it; one placed apart must not either.
+    const free = (box: Box, apart = false) =>
+      taken.every((other) => !overlaps(box, other, EDGE)) &&
+      holes.every((hole) => (hole.part === part && !apart) || !overlaps(box, hole.box, 2));
+    let note: Note | null = null;
+    for (const spot of spots) {
+      const at = spotsFor(spot, target, size, view).find(({ x, y }) => free({ x, y, ...size }));
+      if (at) {
+        note = { ...at, side: spot.side, arrow: arrowAt(spot.side, { ...at, ...size }, target) };
+        break;
+      }
+    }
+    if (note) {
+      notes[part] = note;
+      taken.push({ x: note.x, y: note.y, ...size });
+    } else {
+      waiting.push({ part, target, size, free });
+    }
+  }
+  // Then the parts with no place beside them: the free place nearest the part.
+  let crowded = view.w <= NARROW || waiting.length > MOST_APART;
+  for (const { part, target, size, free } of crowded ? [] : waiting) {
+    const at = nearestFree(target, size, view, (box) => free(box, true));
+    if (!at) {
+      crowded = true;
+      break;
+    }
+    notes[part] = { ...at, side: "apart", arrow: 0 };
+    taken.push({ ...at, ...size });
+  }
+  if (crowded) {
+    const present = PARTS.filter(({ part }) => holes.some((hole) => hole.part === part)).map(({ part }) => part);
+    return { holes, notes: {}, listed: present, bar: bar.y + bar.h };
+  }
+  return { holes, notes, listed: [], bar: bar.y + bar.h };
+}
+
+// The free place nearest the part for a note that cannot be beside it.
+function nearestFree(target: Box, size: Size, view: Size, free: (box: Box) => boolean): { x: number; y: number } | null {
+  const cx = target.x + target.w / 2 - size.w / 2;
+  const cy = target.y + target.h / 2 - size.h / 2;
+  let best: { x: number; y: number } | null = null;
+  let bestDistance = Infinity;
+  for (let y = EDGE; y + size.h <= view.h - EDGE; y += APART_STEP) {
+    for (let x = EDGE; x + size.w <= view.w - EDGE; x += APART_STEP) {
+      const distance = Math.hypot(x - cx, y - cy);
+      if (distance < bestDistance && free({ x, y, ...size })) {
+        best = { x, y };
+        bestDistance = distance;
+      }
+    }
+  }
+  return best;
+}
+
+const numberOf = (part: Part) => PARTS.find((p) => p.part === part)?.n ?? 0;
+
 const Dialog = styled.dialog`
+  position: fixed;
+  inset: 0;
   box-sizing: border-box;
-  width: min(780px, calc(100% - 32px));
-  max-height: calc(100dvh - 32px);
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
   overscroll-behavior: contain;
-  padding: 24px;
-  border: 1px solid ${({ theme }) => theme.colors.GRAY[200]};
-  border-radius: ${({ theme }) => theme.round.md};
-  background: ${({ theme }) => theme.colors.WHITE};
+  border: 0;
+  background: transparent;
   color: ${({ theme }) => theme.colors.GRAY[900]};
 
-  &::backdrop { background: rgb(0 0 0 / 40%); }
-  h2 { margin: 0; font-size: 18px; }
-  & > p { margin: 6px 0 16px; color: ${({ theme }) => theme.colors.GRAY[500]}; font-size: 14px; }
-  footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 16px; }
-  footer p { margin: 0; color: ${({ theme }) => theme.colors.GRAY[500]}; font-size: 13px; }
+  &::backdrop { background: transparent; } /* the shade below dims the page, all but the clear parts */
+`;
+
+const Shade = styled.svg`
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+`;
+
+// Over the page's own top bar: the title and the button that closes the guide.
+const Bar = styled.div`
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 24px;
+  box-sizing: border-box;
+  min-height: 57px; /* the page's own top bar */
+  padding: 8px 24px;
+  z-index: 1; /* over the badges */
+  background: ${({ theme }) => theme.colors.WHITE};
+  box-shadow: 0 2px 12px rgb(0 0 0 / 20%);
+
+  h2 { margin: 0; font-size: 16px; }
+  p { margin: 2px 0 0; color: ${({ theme }) => theme.colors.GRAY[500]}; font-size: 13px; }
+  footer { display: flex; align-items: center; gap: 12px; margin-left: auto; }
+  footer p { margin: 0; }
+  @media (max-width: 760px) { padding: 8px 12px; }
+`;
+
+// When the notes do not fit beside the parts: all of them in one list, in the middle of the screen below the bar.
+const ListArea = styled.div`
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  padding: 12px;
+  z-index: 1; /* over the badges */
+  pointer-events: none;
+`;
+
+const List = styled.ol`
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 12px 24px;
+  box-sizing: border-box;
+  width: min(600px, 100%);
+  max-height: 100%;
+  margin: 0;
+  padding: 16px;
+  overflow-y: auto;
+  border-radius: ${({ theme }) => theme.round.md};
+  background: ${({ theme }) => theme.colors.WHITE};
+  box-shadow: 0 6px 24px rgb(0 0 0 / 28%);
+  list-style: none;
+  pointer-events: auto;
+
+  li { display: flex; gap: 8px; font-size: 13px; line-height: 1.45; }
+  li b { display: block; font-size: 14px; }
 `;
 
 const Marker = styled.span`
@@ -40,106 +314,51 @@ const Marker = styled.span`
   font-weight: 700;
 `;
 
-// A small drawing of the classroom page: participants | discussion | understanding panel.
-const Sketch = styled.div`
-  display: grid;
-  grid-template-columns: 22% 1fr 26%;
-  height: 190px;
-  overflow: hidden;
-  border: 1px solid ${({ theme }) => theme.colors.GRAY[200]};
+// A part's number on its top left corner, when its note is not beside it.
+const Badge = styled(Marker)`
+  position: absolute;
+  box-shadow: 0 0 0 2px ${({ theme }) => theme.colors.WHITE};
+  transform: translate(-50%, -50%);
+`;
+
+const ARROW_SIZE = 10;
+
+const NoteBox = styled.div<{ $side: Note["side"] | null }>`
+  position: absolute;
+  top: 0;
+  left: 0;
+  box-sizing: border-box;
+  width: max-content;
+  max-width: min(232px, calc(100vw - ${2 * EDGE}px));
+  padding: 10px 12px;
   border-radius: ${({ theme }) => theme.round.sm};
-  font-size: 12px;
-  font-weight: 600;
-`;
+  background: ${({ theme }) => theme.colors.WHITE};
+  box-shadow: 0 6px 24px rgb(0 0 0 / 28%);
+  font-size: 13px;
+  line-height: 1.45;
+  visibility: ${({ $side }) => ($side ? "visible" : "hidden")};
 
-const Area = styled.div`
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  min-width: 0;
-  padding: 8px;
-`;
+  b { display: flex; align-items: center; gap: 6px; margin-bottom: 2px; font-size: 14px; }
 
-const Label = styled.div`
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  white-space: nowrap;
+  &::before {
+    content: "";
+    position: absolute;
+    display: ${({ $side }) => ($side && $side !== "inside" && $side !== "apart" ? "block" : "none")};
+    width: ${ARROW_SIZE}px;
+    height: ${ARROW_SIZE}px;
+    background: inherit;
+    transform: rotate(45deg);
+    ${({ $side }) => {
+      const half = `-${ARROW_SIZE / 2}px`;
+      const along = `calc(var(--arrow, 0px) - ${ARROW_SIZE / 2}px)`;
+      if ($side === "below") return `top: ${half}; left: ${along};`;
+      if ($side === "above") return `bottom: ${half}; left: ${along};`;
+      if ($side === "right") return `left: ${half}; top: ${along};`;
+      if ($side === "left") return `right: ${half}; top: ${along};`;
+      return "";
+    }}
+  }
 `;
-
-const Side = styled(Area)`
-  background: ${({ theme }) => theme.colors.GRAY[100]};
-  border-right: 1px solid ${({ theme }) => theme.colors.GRAY[200]};
-`;
-
-const Chip = styled.div<{ $color: string }>`
-  height: 16px;
-  border-radius: 6px;
-  background: ${({ $color }) => $color};
-`;
-
-const Main = styled.div`
-  display: grid;
-  grid-template-rows: auto 1fr auto;
-  min-width: 0;
-`;
-
-const Bar = styled(Area)`
-  flex-direction: row;
-  justify-content: space-between;
-  border-bottom: 1px solid ${({ theme }) => theme.colors.GRAY[200]};
-`;
-
-const EndChip = styled(Label)`
-  padding: 1px 6px;
-  border: 1px solid ${({ theme }) => theme.colors.ROSE[200]};
-  border-radius: 6px;
-  background: ${({ theme }) => theme.colors.ROSE[50]};
-  color: ${({ theme }) => theme.colors.ROSE[900]};
-`;
-
-const Bubble = styled.div<{ $color: string; $width: string }>`
-  width: ${({ $width }) => $width};
-  height: 14px;
-  border-radius: 6px;
-  background: ${({ $color }) => $color};
-`;
-
-const Input = styled(Area)`
-  flex-direction: row;
-  margin: 0 8px 8px;
-  padding: 6px 8px;
-  border: 1px solid ${({ theme }) => theme.colors.GRAY[200]};
-  border-radius: 6px;
-`;
-
-const Panel = styled(Area)`
-  background: #f8f5df;
-  border-left: 1px solid ${({ theme }) => theme.colors.GRAY[200]};
-`;
-
-const Legend = styled.ol`
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 12px 24px;
-  margin: 16px 0 0;
-  padding: 0;
-  list-style: none;
-  li { display: flex; gap: 8px; font-size: 14px; line-height: 1.5; }
-  b { display: block; }
-  @media (max-width: 640px) { grid-template-columns: 1fr; }
-`;
-
-const PARTS = [
-  ["guideParticipantsTitle", "guideParticipants"],
-  ["guideControlsTitle", "guideControls"],
-  ["guideMessagesTitle", "guideMessages"],
-  ["guideInputTitle", "guideInput"],
-  ["guidePanelTitle", "guidePanel"],
-  ["guideEndTitle", "guideEnd"],
-] as const;
 
 type ClassroomGuideProps = {
   open: boolean;
@@ -152,6 +371,9 @@ export function ClassroomGuide({ open, paused, onClose }: ClassroomGuideProps) {
   const { t } = useI18n();
   const titleId = useId();
   const dialog = useRef<HTMLDialogElement>(null);
+  const bar = useRef<HTMLDivElement>(null);
+  const noteElements = useRef<Partial<Record<Part, HTMLDivElement | null>>>({});
+  const [layout, setLayout] = useState<Layout | null>(null);
 
   useEffect(() => {
     const element = dialog.current;
@@ -168,7 +390,35 @@ export function ClassroomGuide({ open, paused, onClose }: ClassroomGuideProps) {
     };
   }, []);
 
-  const n = (i: number) => <Marker aria-hidden="true">{i}</Marker>;
+  // Measured on every frame while open; a new layout only when something moved.
+  useEffect(() => {
+    if (!open) return;
+    let frame = 0;
+    let last = "";
+    const tick = () => {
+      const sizes: Partial<Record<Part, Size>> = {};
+      for (const { part } of PARTS) {
+        const element = noteElements.current[part];
+        if (element) sizes[part] = { w: element.offsetWidth, h: element.offsetHeight };
+      }
+      const barBox = bar.current ? boxOf(bar.current) : { x: 0, y: 0, w: 0, h: 0 };
+      const view = { w: document.documentElement.clientWidth, h: window.innerHeight };
+      const next = layOut(view, barBox, sizes);
+      const key = JSON.stringify(next);
+      if (key !== last) {
+        last = key;
+        setLayout(next);
+      }
+      frame = requestAnimationFrame(tick);
+    };
+    frame = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(frame);
+  }, [open]);
+
+  const shown = open ? layout : null;
+  const listed = shown?.listed ?? [];
+  // Parts whose note is not beside them carry a number, and so does their note.
+  const numbered = [...listed, ...PARTS.filter(({ part }) => shown?.notes[part]?.side === "apart").map(({ part }) => part)];
   return (
     <Dialog
       ref={dialog}
@@ -178,51 +428,87 @@ export function ClassroomGuide({ open, paused, onClose }: ClassroomGuideProps) {
         onClose("escape");
       }}
     >
-      <h2 id={titleId}>{t("guideTitle")}</h2>
-      <p>{t("guideIntro")}</p>
-      <Sketch aria-hidden="true">
-        <Side>
-          <Label>{n(1)}{t(PARTS[0][0])}</Label>
-          <Chip $color="#e7f0fb" />
-          <Chip $color="#f1e9fb" />
-          <Chip $color="#fff4e8" />
-        </Side>
-        <Main>
-          <Bar>
-            <Label>{n(2)}{t(PARTS[1][0])}</Label>
-            <EndChip>{n(6)}{t(PARTS[5][0])}</EndChip>
-          </Bar>
-          <Area>
-            <Label>{n(3)}{t(PARTS[2][0])}</Label>
-            <Bubble $color="#f1e9fb" $width="70%" />
-            <Bubble $color="#fff4e8" $width="55%" />
-            <Bubble $color="#e7f0fb" $width="62%" />
-          </Area>
-          <Input>
-            <Label>{n(4)}{t(PARTS[3][0])}</Label>
-          </Input>
-        </Main>
-        <Panel>
-          <Label>{n(5)}{t(PARTS[4][0])}</Label>
-        </Panel>
-      </Sketch>
-      <Legend>
-        {PARTS.map(([title, body], i) => (
-          <li key={title}>
-            {n(i + 1)}
-            <span>
-              <b>{t(title)}</b>
-              {t(body)}
-            </span>
-          </li>
+      <Shade aria-hidden="true">
+        <defs>
+          <mask id="csl-guide-clear">
+            <rect width="100%" height="100%" fill="white" />
+            {shown?.holes.map(({ part, box }) => (
+              <rect key={`${part}-${box.x}-${box.y}`} x={box.x} y={box.y} width={box.w} height={box.h} rx={10} fill="black" />
+            ))}
+          </mask>
+        </defs>
+        <rect width="100%" height="100%" fill="rgb(15 23 42 / 62%)" mask="url(#csl-guide-clear)" />
+        {shown?.holes.map(({ part, box }) => (
+          <rect
+            key={`${part}-${box.x}-${box.y}`}
+            x={box.x}
+            y={box.y}
+            width={box.w}
+            height={box.h}
+            rx={10}
+            fill="none"
+            stroke="white"
+            strokeWidth={2}
+          />
         ))}
-      </Legend>
-      <footer>
-        <p>{paused ? t("guidePausedNote") : null}</p>
-        <Button autoFocus onClick={() => onClose("button")}>
-          {t("guideStart")}
-        </Button>
-      </footer>
+      </Shade>
+      <Bar ref={bar}>
+        <div>
+          <h2 id={titleId}>{t("guideTitle")}</h2>
+          <p>{t("guideIntro")}</p>
+        </div>
+        <footer>
+          {paused ? <p>{t("guidePausedNote")}</p> : null}
+          <Button autoFocus onClick={() => onClose("button")}>
+            {t("guideStart")}
+          </Button>
+        </footer>
+      </Bar>
+      {listed.length > 0 ? (
+        <ListArea style={{ top: shown?.bar ?? 57 }}>
+          <List>
+            {PARTS.filter(({ part }) => listed.includes(part))
+              .sort((a, b) => a.n - b.n)
+              .map(({ part, n, title, body }) => (
+                <li key={part}>
+                  <Marker aria-hidden="true">{n}</Marker>
+                  <span>
+                    <b>{t(title)}</b>
+                    {t(body)}
+                  </span>
+                </li>
+              ))}
+          </List>
+        </ListArea>
+      ) : null}
+      {numbered.map((part) => {
+        const hole = shown?.holes.find((h) => h.part === part);
+        return hole ? (
+          <Badge key={part} aria-hidden="true" style={{ left: hole.box.x, top: hole.box.y }}>
+            {numberOf(part)}
+          </Badge>
+        ) : null;
+      })}
+      {PARTS.map(({ part, n, title, body }) => {
+        const note = shown?.notes[part];
+        return (
+          <NoteBox
+            key={part}
+            ref={(element) => {
+              noteElements.current[part] = element;
+            }}
+            $side={note?.side ?? null}
+            aria-hidden={note ? undefined : true}
+            style={note ? ({ left: note.x, top: note.y, "--arrow": `${note.arrow}px` } as CSSProperties) : undefined}
+          >
+            <b>
+              {note?.side === "apart" ? <Marker aria-hidden="true">{n}</Marker> : null}
+              {t(title)}
+            </b>
+            {t(body)}
+          </NoteBox>
+        );
+      })}
     </Dialog>
   );
 }

@@ -61,7 +61,7 @@ export function ChatParticipants({ participants, selected, seen, versionOf, onSe
   return (
     <Sidebar aria-label={t("classroomParticipants")}>
       <h2>{t("participants")}</h2>
-      <Participants>
+      <Participants data-guide="participants">
         {participants.map((participant) => (
           <Participant
             key={participant.id}

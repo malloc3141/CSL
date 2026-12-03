@@ -130,7 +130,7 @@ export function DiscussionControls({
   return (
     <Controls>
       {phase === "discussion" && pace ? (
-        <ControlGroup role="group" aria-label={t("pace")}>
+        <ControlGroup role="group" aria-label={t("pace")} data-guide="controls">
           <ChatCheckbox title={t("autoAdvanceHint")}>
             <input
               type="checkbox"
@@ -173,12 +173,17 @@ export function DiscussionControls({
             </ButtonLink>
           </>
         ) : awaiting ? null : running ? (
-          <Button variant="ghost" onClick={onPause}>
+          <Button variant="ghost" data-guide="controls" onClick={onPause}>
             {t("pauseDiscussion")}
             <Pause size={16} aria-hidden="true" />
           </Button>
         ) : (
-          <Button variant="ghost" disabled={!hasSnapshot || connection !== "open"} onClick={onResume}>
+          <Button
+            variant="ghost"
+            data-guide="controls"
+            disabled={!hasSnapshot || connection !== "open"}
+            onClick={onResume}
+          >
             {waiting ? t("skipForNow") : t("resumeDiscussion")}
             {waiting ? <SkipForward size={16} aria-hidden="true" /> : <Play size={16} aria-hidden="true" />}
           </Button>
@@ -186,6 +191,7 @@ export function DiscussionControls({
         {phase === "discussion" ? (
           <EndButton
             key={endReminder ?? "end"}
+            data-guide="end"
             variant="ghost"
             aria-haspopup="dialog"
             disabled={connection !== "open"}

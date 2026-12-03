@@ -128,12 +128,13 @@ export function ChatConversation({
     <Conversation aria-label={t("studyConversation")}>
       {children}
       {errorMessage !== undefined ? <Notice role="alert">{errorMessage} {t("resumeHint")}</Notice> : null}
-      <Messages role="log" aria-label={t("messages")} aria-live="polite">
+      <Messages role="log" aria-label={t("messages")} aria-live="polite" data-guide="messages">
         <MessageList>
           {messages.map((message) => (
             <ChatLine
               key={message.id}
               id={`turn-${message.id}`}
+              data-guide="message"
               $own={message.role === "user"}
               $flash={flash === message.id}
             >
@@ -163,7 +164,7 @@ export function ChatConversation({
           <div ref={bottom} />
         </MessageList>
       </Messages>
-      <div>
+      <div data-guide="input">
         <Composer
           multiline
           value={draft}

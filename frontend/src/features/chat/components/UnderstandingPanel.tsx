@@ -321,7 +321,7 @@ export function UnderstandingPanel({
     .filter(({ removed, added }) => removed.length + added.length > 0);
 
   return (
-    <Understanding ref={panelRef} aria-label={t("participantUnderstanding")} hidden={!open}>
+    <Understanding ref={panelRef} aria-label={t("participantUnderstanding")} hidden={!open} data-guide="panel">
       <PanelHeader>
         <h2>{t("understanding")}</h2>
         <Button type="button" variant="ghost" aria-label={t("closeUnderstanding")} onClick={onClose}>
