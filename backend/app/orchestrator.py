@@ -207,6 +207,8 @@ class SessionRunner:
         self._step_credit_at: Optional[float] = None
         self._invited_at: Optional[float] = None
         self._paused_at: Optional[float] = None
+        self._hold_since: Optional[float] = None  # when the logged typing hold began (_sync_hold_log)
+        self._abort_cause: Optional[str] = None  # why the running agent turn is being cancelled (_abort_turn)
         self._stopped = False
 
     # ------------------------------------------------------------------ lifecycle / io
@@ -280,7 +282,7 @@ class SessionRunner:
                     name=f"session-left-{self.session.id}",
                 )
         if conn in self._typing_connections:
-            self.inbox.put_nowait(("typing.changed", (conn, TypingChanged(active=False))))
+            self.inbox.put_nowait(("typing.changed", (conn, TypingChanged(active=False), "disconnect")))
 
     # ------------------------------------------------------------------ usage log
 
@@ -339,12 +341,12 @@ class SessionRunner:
         """Queue a validated client command."""
         self.last_activity = time.time()
         if isinstance(data, TypingChanged):
-            self.inbox.put_nowait((type_, (conn, data)))
+            self.inbox.put_nowait((type_, (conn, data, None)))
             return
         self.emit(f"client.{type_}", data, broadcast=False)
         self.inbox.put_nowait((type_, data))
         if conn is not None and isinstance(data, UserMessage) and data.text.strip():
-            self.inbox.put_nowait(("typing.changed", (conn, TypingChanged(active=False))))
+            self.inbox.put_nowait(("typing.changed", (conn, TypingChanged(active=False), "message")))
 
     def _save(self) -> None:
         s = self.session
@@ -386,6 +388,7 @@ class SessionRunner:
                     "phase": before,
                 },
             )
+        self._sync_hold_log("ended")
 
     def _set_status(self, status: Status, cause: Optional[str] = None) -> None:
         """`cause` is for the usage log only (why the discussion paused or went on)."""
@@ -407,24 +410,27 @@ class SessionRunner:
             self._paused_at = None
             self.track("resumed", {"cause": cause, "to": status, "paused_s": paused_s})
 
-    def _gate_deadline(self, status: Status, auto: bool, speed: float) -> Optional[float]:
-        """Loop time from which the gate stands open with this status and pace; None while it cannot open."""
-        if status != "running" or not auto:
+    def _gate_deadline(self, status: Status, auto: bool, speed: float, held: bool = False) -> Optional[float]:
+        """Loop time from which the gate stands open with this status and pace; None while it cannot open
+        (also while the learner is typing: no agent turn starts during a typing hold)."""
+        if status != "running" or not auto or held:
             return None
         return self._gate_from + self._gate_base / max(speed, 0.01)
 
-    def _note_gate_change(self, status: Status, auto: bool, speed: float) -> None:
+    def _note_gate_change(self, status: Status, auto: bool, speed: float, held: Optional[bool] = None) -> None:
         """Usage log only. The status or pace just changed from (status, auto, speed): keep `_gate_open_since`
         as the time since which the gate has stood open, so that gate_open_at is neither before a change that
         let the gate open (a resume, auto-advance switched on, a faster speed) nor moved by a change while it
-        already stood open. Matters when the change lands before the next turn reaches _wait_gate."""
+        already stood open. Matters when the change lands before the next turn reaches _wait_gate. `held`: whether
+        a typing hold was on before the change (default: as it is now)."""
         try:
             if self._step_credit:
                 return  # a pending "next" opens the gate whatever the status or pace
             s = self.session
             now_loop = asyncio.get_running_loop().time()
-            before = self._gate_deadline(status, auto, speed)
-            after = self._gate_deadline(s.status, s.pace.auto, s.pace.speed)
+            held_now = bool(self._typing_connections)
+            before = self._gate_deadline(status, auto, speed, held_now if held is None else held)
+            after = self._gate_deadline(s.status, s.pace.auto, s.pace.speed, held_now)
             was_open = before is not None and before <= now_loop
             is_open = after is not None and after <= now_loop
             if not is_open:
@@ -569,7 +575,9 @@ class SessionRunner:
             # Only a discussion can be reopened: not a session ended (from /dev) before its classroom existed.
             if s.phase == "ended" and s.participants:
                 self._reopen()
-        elif ctype in ("ui.event", "typing.changed", "_auto_pause", "_auto_resume"):
+        elif ctype == "typing.changed":
+            self._on_typing(data)  # outside the discussion too: a draft emptied after the end must not hold a reopen
+        elif ctype in ("ui.event", "_auto_pause", "_auto_resume"):
             pass  # ui.event is only logged (in submit)
         else:
             self._error("invalid_command", f"'{ctype}' is not valid in phase '{s.phase}'.")
@@ -769,7 +777,7 @@ class SessionRunner:
             while s.phase == "discussion":
                 if s.turn_count >= s.turn_limit:
                     if turn_task is not None:
-                        await self._abort_turn(turn_task)
+                        await self._abort_turn(turn_task, "turn_limit")
                         turn_task = None
                     self._set_phase("ended", "turn_limit")
                     break
@@ -787,13 +795,13 @@ class SessionRunner:
                     ctype, data = get_task.result()
                     get_task = None
                     if ctype in INTERRUPTING and turn_task is not None:
-                        await self._abort_turn(turn_task)
+                        await self._abort_turn(turn_task, ctype)
                         turn_task = None
                     await self._handle_discussion_command(ctype, data)
                     # Cancel buffered generation while keeping a visible turn intact.
                     if (ctype == "typing.changed" and self._typing_connections
                             and turn_task is not None and s.active_turn is None and not self._committing):
-                        await self._abort_turn(turn_task)
+                        await self._abort_turn(turn_task, "typing")
                         turn_task = None
         finally:
             for task in (turn_task, get_task):
@@ -801,11 +809,16 @@ class SessionRunner:
                     task.cancel()
             await asyncio.gather(*(t for t in (turn_task, get_task) if t is not None), return_exceptions=True)
 
-    async def _abort_turn(self, turn_task: asyncio.Task) -> None:
-        if not self._committing:
-            turn_task.cancel()
-        # If the message is being committed, let it finish: it is already part of the discussion.
-        await asyncio.gather(turn_task, return_exceptions=True)
+    async def _abort_turn(self, turn_task: asyncio.Task, cause: str) -> None:
+        """`cause` is for the usage log only (turn_generation.cancelled_by)."""
+        self._abort_cause = cause
+        try:
+            if not self._committing:
+                turn_task.cancel()
+            # If the message is being committed, let it finish: it is already part of the discussion.
+            await asyncio.gather(turn_task, return_exceptions=True)
+        finally:
+            self._abort_cause = None
 
     async def _handle_discussion_command(self, ctype: str, data: Any) -> None:
         s = self.session
@@ -814,14 +827,7 @@ class SessionRunner:
         elif ctype == "user.message":
             await self._on_user_message(data)
         elif ctype == "typing.changed":
-            conn, typing = data
-            if typing.active and conn in self.connections:
-                self._typing_connections.add(conn)
-            elif conn in self._typing_connections:
-                self._typing_connections.remove(conn)
-                if (typing.immediate and not self._typing_connections
-                        and s.status == "running" and s.pace.auto):
-                    self._open_gate_now()
+            self._on_typing(data)
         elif ctype == "control.pause":
             self._auto_paused = False
             self._set_status("paused" if s.status == "running" else s.status, "user")
@@ -864,6 +870,46 @@ class SessionRunner:
             self._wake.set()
         else:
             await self._handle_common(ctype, data)
+
+    def _on_typing(self, data: Any) -> None:
+        """The typing hold: while the learner is typing a message (in any connected tab), no agent turn starts
+        (_phase_discussion). `via` is for the usage log: None from the browser, "message" when the learner's
+        message released it (submit), "disconnect" when the socket closed (detach)."""
+        s = self.session
+        conn, typing, via = data
+        held = bool(self._typing_connections)
+        if typing.active and conn in self.connections:
+            self._typing_connections.add(conn)
+        elif conn in self._typing_connections:
+            self._typing_connections.remove(conn)
+            if (typing.immediate and not self._typing_connections
+                    and s.phase == "discussion" and s.status == "running" and s.pace.auto):
+                self._open_gate_now()
+        if held == bool(self._typing_connections):
+            return
+        # Usage log: no gate can open during a hold, so the learner waits for the next message from its end, not
+        # from when the reading gap ran out while they typed.
+        if not held:
+            self._gate_open_since = None
+        elif self._gate_open_since is None:  # set: the learner's message released it, the wait counts from that
+            self._note_gate_change(s.status, s.pace.auto, s.pace.speed, held=True)
+            if self._step_credit and self._step_credit_at is not None:
+                self._step_credit_at = time.time()  # "next" pressed while typing: no turn could start before now
+        self._sync_hold_log(via or ("continue" if typing.immediate else "cleared"))
+
+    def _sync_hold_log(self, via: str) -> None:
+        """Usage log: typing_hold_started / typing_hold_ended. A hold counts while the discussion is on: one still
+        on when the discussion ends is logged as ended (via "ended"), and as started again if it is still on
+        when the discussion is reopened."""
+        s = self.session
+        holding = bool(self._typing_connections) and s.phase == "discussion"
+        if holding and self._hold_since is None:
+            self._hold_since = time.time()
+            self.track("typing_hold_started", {"status": s.status, "auto": s.pace.auto, "speed": s.pace.speed})
+        elif not holding and self._hold_since is not None:
+            held_s = round(time.time() - self._hold_since, 3)
+            self._hold_since = None
+            self.track("typing_hold_ended", {"via": via, "held_s": held_s})
 
     def _track_invite_skipped(self, via: str) -> None:
         self.track(
@@ -1041,6 +1087,7 @@ class SessionRunner:
         except asyncio.CancelledError:
             if gen["outcome"] == "error":
                 gen["outcome"] = "cancelled"
+                gen["cancelled_by"] = self._abort_cause
             self._discard(sink, "interrupted")
             raise
         except Exception as exc:
@@ -1066,7 +1113,7 @@ class SessionRunner:
     def _track_generation(self, gen: dict[str, Any]) -> None:
         keys = (
             "turn_id", "speaker_id", "speaker_role", "outcome", "started_at", "speaker_selected_at", "gate_open_at",
-            "shown_at", "first_text_at", "generated_at", "committed_at", "chars", "turn_number",
+            "shown_at", "first_text_at", "generated_at", "committed_at", "chars", "turn_number", "cancelled_by",
         )
         self.track("turn_generation", {key: gen.get(key) for key in keys})
 

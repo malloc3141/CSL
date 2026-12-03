@@ -82,6 +82,10 @@ Conventions
   when the session is restored after the server stopped, so it starts earlier: when the browser's socket
   dropped (client_ts - offline_s of the first socket_reconnect at most 120 s after it, on the server clock),
   or, without one, at the session's previous event (a lower bound of the stop).
+- Typing holds: from typing_hold_started to the next typing_hold_ended (server_ts). While the learner types a
+  message (auto-advance on), no agent message starts; the server logs the hold as ended when the discussion
+  ends and as started again if it is still on at a reopen. A typing_hold_started while one is open does not
+  start another; one still open at END is closed at END.
 - Hidden intervals: from tab_hidden to the next tab_visible, taken in client_ts order. A tab_hidden while
   already hidden does not start another one. Every page logs its visibility once when it mounts (payload
   initial: true), so a tab_hidden logged by a page that was reloaded or left is closed when the next page
@@ -137,7 +141,8 @@ avg_dwell_s                 average dwell time per turn (턴당 평균 체류 �
                             a reload after "next", is not subtracted); (f) every socket outage, [t - offline_s, t]
                             of each socket_reconnect with t its client_ts on the server clock (a network drop or
                             a server restart; when the status was running these are also pauses); (g) the ended
-                            time (a pair of turns on both sides of an end and its reopen). Overlaps are
+                            time (a pair of turns on both sides of an end and its reopen); (h) every typing hold
+                            (the learner was writing a message and no agent message could start). Overlaps are
                             subtracted once. Dwell is clamped at >= 0. Empty if there is no reading interval.
 dwell_intervals             number of reading intervals.
 avg_dwell_per_char_s        mean of dwell_N / chars_N over the reading intervals, chars_N from the
@@ -165,6 +170,9 @@ pause_count                 pauses with cause "user" (pause button, or the pause
 pause_total_s               their total length (each to the next resumed, the first "next message" pressed
                             during it, an end of the discussion, or END, whichever comes first).
 auto_pause_count            pauses with any other cause (disconnect, error, step).
+typing_hold_count           typing holds that began during the session (the learner started writing a message
+                            while auto-advance was on, so the next agent message waited).
+typing_hold_s               their total length (cut at END).
 tab_hidden_count            hidden intervals (the browser tab was in the background) that began during the
                             session.
 tab_hidden_s                their total length (browser clock, cut at END).
@@ -273,6 +281,8 @@ COLUMNS = [
     "pause_count",
     "pause_total_s",
     "auto_pause_count",
+    "typing_hold_count",
+    "typing_hold_s",
     "tab_hidden_count",
     "tab_hidden_s",
     "panel_open_count",
@@ -654,6 +664,19 @@ def summarize(events: Iterable[Event]) -> Optional[dict[str, Any]]:
     row["pause_total_s"] = sum((max(0.0, min(b, end) - a) for a, b, _ in user_pauses), 0.0)
     row["auto_pause_count"] = len(pauses) - len(user_pauses)
 
+    holds: list[Interval] = []  # typing holds: no agent message could start
+    hold_since: Optional[float] = None
+    for e in evs:
+        if e["event_type"] == "typing_hold_started" and hold_since is None:
+            hold_since = e["server_ts"]
+        elif e["event_type"] == "typing_hold_ended" and hold_since is not None:
+            holds.append((hold_since, e["server_ts"]))
+            hold_since = None
+    if hold_since is not None:
+        holds.append((hold_since, max(end, hold_since)))
+    row["typing_hold_count"] = sum(1 for a, _ in holds if a <= end + END_GRACE_S)
+    row["typing_hold_s"] = sum((max(0.0, min(b, end) - a) for a, b in holds), 0.0)
+
     hidden: list[Interval] = []  # browser clock
     hidden_since: Optional[float] = None
     for e in browser:
@@ -710,6 +733,7 @@ def summarize(events: Iterable[Event]) -> Optional[dict[str, Any]]:
         + failed_waits
         + away
         + ended_spans
+        + holds
     )
     dwells: list[float] = []
     per_char: list[float] = []

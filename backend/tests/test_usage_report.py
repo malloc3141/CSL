@@ -254,6 +254,8 @@ def test_completed_session_every_column(db) -> None:
         "pause_count": 1,
         "pause_total_s": 10.0,
         "auto_pause_count": 1,
+        "typing_hold_count": 0,
+        "typing_hold_s": 0.0,
         "tab_hidden_count": 2,
         "tab_hidden_s": 12.0,  # [45,55] + [183, end 185]
         "panel_open_count": 4,
@@ -325,12 +327,14 @@ def test_session_with_only_session_start(db) -> None:
         "invite_skipped", "message_count", "free_message_count", "invited_message_count",
         "messages_within_30s_of_panel_close", "input_abandoned_count", "topic_rejected_count", "error_count",
         "reconnect_count", "post_survey_skipped", "reopen_count", "ended_count", "post_survey_count",
+        "typing_hold_count",
     }
     expected = {c: None for c in ur.COLUMNS}
     expected.update({c: 0 for c in counts})
     expected.update(
         session_id="s-bare", topic="Tides", pipeline="csl", language="en", started_at=started_at(JAN20),
         session_duration_s=0.0, end_reason="left_unlogged", left_turn=0, pause_total_s=0.0, tab_hidden_s=0.0,
+        typing_hold_s=0.0,
         panel_view_s=0.0,
         panel_views_by_name="",
     )
@@ -991,3 +995,30 @@ def test_the_old_end_button_rows_count_as_ended(db) -> None:
 def test_an_explanation_is_kept_as_text_in_excel() -> None:
     row = {c: None for c in ur.COLUMNS} | {"post_explanation": "-기울기 때문"}
     assert "'-기울기 때문" in ur.to_csv([row])
+
+
+def test_typing_holds(db) -> None:
+    def typed(log: Log) -> None:
+        # Auto mode. The learner types from 15 to 25 and empties the box (m2 waits: its gate opens at the
+        # release); from 40 they type again and send at 50 (m4 is their message). A hold still on at the end
+        # (from 70) is closed at END.
+        s = log.session("s-typed", JAN10, "A")
+        start(s)
+        turn(s, 1, 0, 2)
+        s.s(15, "typing_hold_started", {"status": "running", "auto": True, "speed": 1})
+        s.s(25, "typing_hold_ended", {"via": "cleared", "held_s": 10})
+        turn(s, 2, 25, 27)
+        turn(s, 3, 35, 37)
+        s.s(40, "typing_hold_started", {"status": "running", "auto": True, "speed": 1})
+        s.s(50, "message_sent", {"message_id": "m4", "turn_number": 4, "chars": 5, "context": "free"})
+        s.s(50, "typing_hold_ended", {"via": "message", "held_s": 10})
+        shown(s, 50, "m4", 4, "user", 5)
+        turn(s, 5, 50, 55)
+        s.s(70, "typing_hold_started", {"status": "running", "auto": True, "speed": 1})
+        s.s(80, "session_end", COMPLETED)
+
+    row = ur.summarize(ur.load_events(db(typed))["s-typed"])
+    assert (row["typing_hold_count"], row["typing_hold_s"]) == (3, 30.0)
+    # 1->2 [2,27] - union(hold [15,25], wait [25,27]) = 13; 2->3 [27,37] - wait [35,37] = 8. 3->4 and 4->5
+    # involve the learner's message: no reading interval.
+    assert (row["avg_dwell_s"], row["dwell_intervals"]) == (10.5, 2)

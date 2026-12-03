@@ -682,3 +682,117 @@ def test_log_frames_never_answer_with_an_error(tmp_path):
     assert types.count("tab_hidden") == 1 and types.count("tab_visible") == 1
     assert ("tab_hidden", "Min Su", 2.0, None) in rows
     assert [r[3] for r in rows if r[0] == "error"] == ["command"]
+
+
+# ---------------------------------------------------------------- typing hold
+# While the learner types, no agent turn starts (and one still being prepared is dropped). The hold is logged,
+# and the learner waits for the next message from its end, not from when the reading gap ran out meanwhile.
+
+
+async def test_a_typing_hold_is_logged_and_the_wait_starts_at_its_end(tmp_path, store):
+    registry = SessionRegistry(make_settings(tmp_path, pace_base_seconds=0.3), store, fast_mock())
+    try:
+        runner = registry.create("x", "ko")
+        c = Client(runner)
+        await to_discussion(c)
+        first = (await c.until("message.completed"))["message"]
+        await asyncio.sleep(0.1)  # the next turn is ready and waits for the reading gap
+        c.send("typing.changed", active=True)
+        await asyncio.sleep(0.6)  # the gap runs out while the learner types
+        assert c.of("message.completed")[-1]["message"]["id"] == first["id"]
+        c.send("typing.changed", active=False)  # the draft was emptied
+        nxt = (await c.until("message.completed", lambda d: d["message"]["turnNumber"] == 2))["message"]
+
+        rows = await store.list_usage(runner.session.id)
+        [started] = of(rows, "typing_hold_started")
+        [ended] = of(rows, "typing_hold_ended")
+        assert started["payload"] == {"status": "running", "auto": True, "speed": 1.0}
+        assert ended["payload"]["via"] == "cleared" and 0.4 < ended["payload"]["held_s"] < 1.0
+        assert abs(_gen_of(rows, nxt["id"])["gate_open_at"] - ended["server_ts"]) < 0.05
+        [dropped] = [r["payload"] for r in of(rows, "turn_generation") if r["payload"]["outcome"] == "cancelled"]
+        assert dropped["cancelled_by"] == "typing" and dropped["gate_open_at"] is None
+    finally:
+        await registry.stop()
+
+
+async def test_a_typing_hold_ended_by_the_message(tmp_path, store):
+    registry = SessionRegistry(make_settings(tmp_path, pace_base_seconds=0.1), store, fast_mock())
+    try:
+        runner = registry.create("x", "ko")
+        c = Client(runner)
+        await to_discussion(c)
+        await c.until("message.completed")
+        c.send("typing.changed", active=True)
+        await asyncio.sleep(0.3)
+        sent, reply = await _reply_to(c, "거리가 가까워서요")
+        rows = await store.list_usage(runner.session.id)
+        [ended] = of(rows, "typing_hold_ended")
+        assert ended["payload"]["via"] == "message"
+        [message_sent] = of(rows, "message_sent")
+        assert abs(_gen_of(rows, reply["id"])["gate_open_at"] - message_sent["server_ts"]) < 0.05
+    finally:
+        await registry.stop()
+
+
+async def test_continue_while_typing(tmp_path, store):
+    registry = SessionRegistry(make_settings(tmp_path, pace_base_seconds=5), store, fast_mock())
+    try:
+        runner = registry.create("x", "ko")
+        c = Client(runner)
+        await to_discussion(c)
+        await c.until("message.completed")
+        c.send("typing.changed", active=True)
+        await asyncio.sleep(0.2)
+        c.send("typing.changed", active=False, immediate=True)  # "continue": the next message comes at once
+        nxt = (await c.until("message.completed", lambda d: d["message"]["turnNumber"] == 2, timeout=2))["message"]
+        rows = await store.list_usage(runner.session.id)
+        [ended] = of(rows, "typing_hold_ended")
+        assert ended["payload"]["via"] == "continue"
+        assert abs(_gen_of(rows, nxt["id"])["gate_open_at"] - ended["server_ts"]) < 0.05
+    finally:
+        await registry.stop()
+
+
+async def test_a_typing_hold_across_an_end_and_a_reopen(tmp_path, store):
+    registry = SessionRegistry(make_settings(tmp_path, pace_base_seconds=0.1), store, fast_mock())
+    try:
+        runner = registry.create("x", "ko")
+        c = Client(runner)
+        await to_discussion(c)
+        await c.until("message.completed")
+        c.send("typing.changed", active=True)
+        c.send("session.end")
+        await c.until("phase.changed", lambda d: d["phase"] == "ended")
+        c.send("session.reopen")  # the draft is still there: the discussion stays held
+        await c.until("phase.changed", lambda d: d["phase"] == "discussion")
+        assert await c.quiet("message.completed", 0.4)
+        c.send("typing.changed", active=False)
+        await c.until("message.completed")
+        rows = await store.list_usage(runner.session.id)
+        assert [r["payload"]["via"] for r in of(rows, "typing_hold_ended")] == ["ended", "cleared"]
+        assert len(of(rows, "typing_hold_started")) == 2
+        reopened = of(rows, "session_reopened")[0]["server_ts"]
+        assert of(rows, "typing_hold_started")[1]["server_ts"] >= reopened
+    finally:
+        await registry.stop()
+
+
+async def test_a_draft_emptied_after_the_end_does_not_hold_the_reopen(tmp_path, store):
+    registry = SessionRegistry(make_settings(tmp_path, pace_base_seconds=0.1), store, fast_mock())
+    try:
+        runner = registry.create("x", "ko")
+        c = Client(runner)
+        await to_discussion(c)
+        await c.until("message.completed")
+        c.send("typing.changed", active=True)
+        c.send("session.end")
+        await c.until("phase.changed", lambda d: d["phase"] == "ended")
+        c.send("typing.changed", active=False)
+        c.send("session.reopen")
+        await c.until("phase.changed", lambda d: d["phase"] == "discussion")
+        await c.until("message.completed", timeout=2)
+        rows = await store.list_usage(runner.session.id)
+        assert len(of(rows, "typing_hold_started")) == 1
+        assert [r["payload"]["via"] for r in of(rows, "typing_hold_ended")] == ["ended"]
+    finally:
+        await registry.stop()
