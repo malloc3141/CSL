@@ -334,7 +334,6 @@
   "surveyPreConfirm": "Press Next to confirm your answer and see the classroom.",
   "guideOpen": "Classroom guide",
   "guideTitle": "A quick look at the classroom",
-  "guideIntro": "See what each highlighted part does.",
   "guideParticipantsTitle": "Participants",
   "guideParticipants": "Pick a name to see how that person understands the topic right now.",
   "guideControlsTitle": "Pace",
@@ -347,8 +346,8 @@
   "guidePanel": "What the selected participant thinks now, with right and wrong parts in colour.",
   "guideEndTitle": "End discussion",
   "guideEnd": "When you have talked enough, end the discussion here. A short survey follows.",
-  "guidePausedNote": "The discussion is paused while this guide is open.",
-  "guideStart": "Got it",
+  "guideStartHint": "Press “Resume discussion” to start the discussion.",
+  "guideResumeHint": "Press “Resume discussion” to go on with the discussion.",
   "endReminder": "Before you leave, please press “End discussion”.",
   "leaveConfirm": "You have not ended the discussion yet. Please press “End discussion” before you leave.\n\nLeave this page anyway?"
 }

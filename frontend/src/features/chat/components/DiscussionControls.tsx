@@ -150,6 +150,7 @@ export function DiscussionControls({
           <Button
             variant="ghost"
             data-guide="controls"
+            data-guide-start={waiting ? undefined : ""} /* the classroom guide closes with it */
             disabled={!hasSnapshot || connection !== "open"}
             onClick={onResume}
           >

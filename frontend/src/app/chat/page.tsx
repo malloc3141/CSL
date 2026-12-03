@@ -497,14 +497,17 @@ export default function ChatPage() {
   };
 
   const openGuide = () => setGuide({ first: false });
-  const closeGuide = (via: "button" | "escape") => {
+  // "resume": the guide's own "Resume discussion", which starts the discussion whoever paused it. Otherwise the
+  // discussion goes on only if the guide paused it.
+  const closeGuide = (via: "resume" | "escape" | "click") => {
     if (!guide) return;
     const shownAt = guideShownAt.current;
     const paused = guidePaused.current;
     actions.log("tutorial_closed", {
       via, shown_s: shownAt === null ? null : (Date.now() - shownAt) / 1000, paused,
     });
-    if (paused && status === "paused") actions.resume("tutorial");
+    if (via === "resume") actions.resume(paused ? "tutorial" : undefined);
+    else if (paused && status === "paused") actions.resume("tutorial");
     guidePaused.current = false;
     setGuide(null);
   };
@@ -542,7 +545,7 @@ export default function ChatPage() {
           )}
         </Goal>
       </Navbar>
-      <ClassroomGuide open={guide !== null} paused={status === "paused"} onClose={closeGuide} />
+      <ClassroomGuide open={guide !== null} first={guide?.first ?? false} onClose={closeGuide} />
       <Classroom
         ref={classroom}
         $panelOpen={panelOpen}

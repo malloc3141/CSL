@@ -83,7 +83,7 @@ All times in payloads are seconds since the epoch on the server clock (`*_at`) o
 | `post_survey` | answered after the discussion | `understanding`, `discovered`, `reuse` (1–5), `explanation` (the learner's explanation of the topic now; optional, may be empty), `comment` (string, may be empty), `round` (the snapshot's `reopens` when it ended: 0 for the first end, 1 after one reopen, ...) |
 | `post_survey_skipped` | the post survey was skipped | `via` (`button`/`escape`), `round` |
 | `tutorial_shown` | the classroom guide opens: the page dimmed, its main parts left clear, a short note beside each. By itself the first time this browser shows a discussion (localStorage `csl.classroomGuideSeen`), else from the "?" button in the top bar. While it is open the discussion is paused as soon as it runs (`paused` cause `tutorial`) | `first` (it opened by itself) |
-| `tutorial_closed` | the guide is closed; the discussion goes on if the guide paused it (`resumed` cause `tutorial`) | `via` (`button`/`escape`), `shown_s`, `paused` (the guide paused the discussion) |
+| `tutorial_closed` | the guide is closed. It has no close button: a green note points at "Resume discussion", and pressing it (`via` `resume`) closes the guide and resumes the discussion (`resumed` cause `tutorial` if the guide paused it, else `user`). With `escape`, or `click` (a click anywhere, only when there is nothing to resume: ended, waiting for the learner), the discussion goes on only if the guide paused it (`resumed` cause `tutorial`). Before 2026-12-04 the guide had a close button (`via` `button`) | `via` (`resume`/`escape`/`click`), `shown_s`, `paused` (the guide paused the discussion) |
 
 Survey questions (UI text in `frontend/src/i18n/*.json`): `understanding` "How well do you think you
 understand this topic?" (1 = not at all … 5 = very well), `discovered` "I found perspectives or misconceptions
@@ -118,8 +118,9 @@ sway the rating. A confirmed rating cannot be changed, also not from another tab
   last event. A discussion that was running comes back paused (`paused` cause `restore`). Avoid deploying
   during the study.
 - **Classroom guide.** The first time a browser shows a discussion, the classroom guide opens over it and the
-  discussion pauses until it is closed (`paused`/`resumed` cause `tutorial`; counted in the report's
-  `auto_pause_count`, left out of dwell like every pause). A learner on a second browser sees it again.
+  discussion pauses until the learner presses "Resume discussion" (`paused`/`resumed` cause `tutorial`;
+  counted in the report's `auto_pause_count`, left out of dwell like every pause). A learner on a second
+  browser sees it again.
 - **Leaving without ending.** While the discussion is on, closing the tab, reloading or following a link
   in the app (the brand, My page) asks first; the browser's own dialog for the first two, a confirm with
   our text for links. Staying shows a reminder at the "end discussion" button. Nothing is logged for it.

@@ -1,9 +1,8 @@
 "use client";
 
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { CSSProperties } from "react";
-import styled from "styled-components";
-import { Button } from "@/common/components";
+import styled, { css, keyframes } from "styled-components";
 import { useI18n } from "@/i18n";
 
 // The classroom guide: the page stays in view under a dim layer, its main parts are left clear, and a short note
@@ -14,6 +13,9 @@ import { useI18n } from "@/i18n";
 // On a narrow screen, or when some note has no free place at all, every part is numbered instead and the notes
 // become a list in a card. That choice depends only on the page, never on what the guide draws, so it cannot stick.
 // Shown once on a learner's first visit (the page decides), and again from the "?" button.
+// There is no close button: a green note under "Resume discussion" says to press it, and pressing it (a button of
+// the guide's own, laid over the page's, since the page is inert under the modal guide) closes the guide and starts
+// the discussion. With nothing to resume (ended, waiting for the learner), a click anywhere closes it; and Escape.
 
 type Side = "below" | "above" | "left" | "right" | "inside";
 type Spot = { side: Side; align?: "end" };
@@ -23,7 +25,7 @@ type Size = { w: number; h: number };
 // Placed in this order, so an earlier part gets the better place; numbered in reading order (`n`).
 const PARTS = [
   { part: "end", n: 6, title: "guideEndTitle", body: "guideEnd",
-    spots: [{ side: "below", align: "end" }, { side: "left" }, { side: "above", align: "end" }] },
+    spots: [{ side: "left" }, { side: "below", align: "end" }] },
   { part: "controls", n: 2, title: "guideControlsTitle", body: "guideControls",
     spots: [{ side: "below" }, { side: "right" }] },
   { part: "participants", n: 1, title: "guideParticipantsTitle", body: "guideParticipants",
@@ -41,24 +43,26 @@ type Part = (typeof PARTS)[number]["part"];
 type Note = { x: number; y: number; side: Side | "apart"; arrow: number };
 // A soft hole (the empty message list) is shown clear, but notes may lie on it: there is nothing to hide.
 type Hole = { part: Part; box: Box; soft?: true };
-// `bar`: where the guide's bar ends below; `barEnd`: where it stops on the right, short of a part in the page's
-// own top bar (End discussion), which shows through beside it. Both depend on the page only.
+// `start`: the page's "Resume discussion" and the note under it. `listTop`: where the list may begin, below them.
 type Layout = {
   holes: Hole[];
   notes: Partial<Record<Part, Note>>;
   listed: Part[];
-  bar: number;
-  barEnd: number | null;
+  start: { button: Box; note: Note } | null;
+  listTop: number;
 };
 
-const TOP_BAR = 57; // the page's top bar, which the guide's bar covers
+// End discussion's note is one line, left of the button in the page's top bar, so that it ends above the controls.
+const ONE_LINE: Part = "end";
 
 const NARROW = 760; // the page's own stacked layout: no room for notes beside the parts
 const MOST_APART = 2; // more notes away from their parts than this, and the list reads better
 
 const PAD = 6; // clear space around a part
 const GAP = 12; // between a part and its note: the note's arrow sits in it
-const EDGE = 8; // from the screen's edges, and between notes
+const EDGE = 8; // from the screen's edges
+const SPACE = 16; // between notes
+const CLEAR = 10; // between a note and a part it is not about, so that it does not seem to belong to it
 const ARROW = 14; // a note overlaps its part by at least twice this along its side, so the arrow points at it
 const STEP = 8; // how far a note moves at a time while looking for a free place beside its part
 const APART_STEP = 16; // the same, for a note that goes anywhere on the screen
@@ -164,11 +168,39 @@ function arrowAt(side: Side, note: Box, target: Box): number {
   return Math.round(Math.min(Math.max((from + to) / 2 - start, ARROW), length - ARROW));
 }
 
-function layOut(view: Size, bar: Box, sizes: Partial<Record<Part, Size>>): Layout {
+// The page's "Resume discussion" (not "Skip for now"), when it can be pressed.
+function startButton(): Box | null {
+  const button = document.querySelector("[data-guide-start]");
+  if (!(button instanceof HTMLButtonElement) || button.disabled) return null;
+  const box = boxOf(button);
+  return box.w > 0 && box.h > 0 ? box : null;
+}
+
+function layOut(view: Size, sizes: Partial<Record<Part, Size>>, startSize: Size | null): Layout {
   const holes = PARTS.flatMap(({ part }) => holesOf(part));
-  const taken: Box[] = [bar];
-  const inTopBar = holes.filter(({ box }) => box.y + box.h / 2 < TOP_BAR);
-  const barEnd = inTopBar.length > 0 ? Math.min(...inTopBar.map(({ box }) => box.x)) - GAP : null;
+  const taken: Box[] = [];
+  // First the way on: the note under "Resume discussion" (or over it), even where nothing else fits. It may lie
+  // on the controls, which the button is part of, but not on any other part.
+  let start: Layout["start"] = null;
+  const button = startButton();
+  if (button && startSize) {
+    const target = { x: button.x - PAD, y: button.y - PAD, w: button.w + 2 * PAD, h: button.h + 2 * PAD };
+    const free = (box: Box) =>
+      holes.every((hole) => hole.part === "controls" || hole.soft || !overlaps(box, hole.box, CLEAR));
+    const sides = (["below", "above"] as const).map((side) => ({
+      side,
+      at: spotsFor({ side, align: "end" }, target, startSize, view),
+    }));
+    const found =
+      sides.map(({ side, at }) => ({ side, at: at.find(({ x, y }) => free({ x, y, ...startSize })) })).find(({ at }) => at) ??
+      sides.map(({ side, at }) => ({ side, at: at[0] })).find(({ at }) => at);
+    if (found?.at) {
+      const note = { ...found.at, side: found.side, arrow: arrowAt(found.side, { ...found.at, ...startSize }, target) };
+      start = { button, note };
+      taken.push({ x: note.x, y: note.y, ...startSize });
+    }
+  }
+  const listTop = start ? Math.max(start.button.y + start.button.h, start.note.y + (startSize?.h ?? 0)) + GAP : EDGE;
   const notes: Layout["notes"] = {};
   let apart = 0;
   let crowded = view.w <= NARROW;
@@ -179,8 +211,8 @@ function layOut(view: Size, bar: Box, sizes: Partial<Record<Part, Size>>): Layou
     const target = own.reduce(union);
     // A note beside its part cannot cover it; one placed apart must not either.
     const free = (box: Box, isApart = false) =>
-      taken.every((other) => !overlaps(box, other, EDGE)) &&
-      holes.every((hole) => (hole.part === part && !isApart) || hole.soft || !overlaps(box, hole.box, 2));
+      taken.every((other) => !overlaps(box, other, SPACE)) &&
+      holes.every((hole) => (hole.part === part && !isApart) || hole.soft || !overlaps(box, hole.box, CLEAR));
     let note: Note | null = null;
     for (const spot of spots) {
       const at = spotsFor(spot, target, size, view).find(({ x, y }) => free({ x, y, ...size }));
@@ -204,9 +236,9 @@ function layOut(view: Size, bar: Box, sizes: Partial<Record<Part, Size>>): Layou
   }
   if (crowded) {
     const present = PARTS.filter(({ part }) => holes.some((hole) => hole.part === part)).map(({ part }) => part);
-    return { holes, notes: {}, listed: present, bar: bar.y + bar.h, barEnd };
+    return { holes, notes: {}, listed: present, start, listTop };
   }
-  return { holes, notes, listed: [], bar: bar.y + bar.h, barEnd };
+  return { holes, notes, listed: [], start, listTop };
 }
 
 // The free place nearest the part for a note that cannot be beside it.
@@ -259,52 +291,21 @@ const Shade = styled.svg`
   .ring { fill: none; stroke: ${({ theme }) => theme.colors.YELLOW[300]}; stroke-width: 3px; }
 `;
 
-// Over the page's own top bar: the title and the button that closes the guide. One line, so that it never grows
-// over the parts below it; texts that do not fit are cut short.
-const Bar = styled.div`
+// Laid over the page's "Resume discussion", which shows through: pressing it starts the discussion. The page's own
+// button cannot show its hover under the guide, so this one does, in the green of its note.
+const StartButton = styled.button`
   position: absolute;
-  top: 0;
-  right: 0;
-  left: 0;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 24px;
-  box-sizing: border-box;
-  height: ${TOP_BAR}px;
-  padding: 0 24px;
-  z-index: 1; /* over the badges */
-  background: ${({ theme }) => theme.colors.WHITE};
-  box-shadow: 0 2px 12px rgb(0 0 0 / 20%);
-
-  & > div { min-width: 0; }
-  h2, p { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  h2 { margin: 0; font-size: 16px; }
-  p { margin: 2px 0 0; color: ${({ theme }) => theme.colors.GRAY[500]}; font-size: 13px; }
-  footer { display: flex; flex: 0 1 auto; align-items: center; gap: 12px; min-width: 0; margin-left: auto; }
-  footer p { margin: 0; }
-  footer button { flex: none; }
-  @media (max-width: 760px) {
-    padding: 0 12px;
-    footer p { display: none; } /* the status in the controls says it too */
-  }
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: ${({ theme }) => theme.round.sm};
+  background: transparent;
+  cursor: pointer;
+  &:hover { background: rgb(22 163 74 / 10%); box-shadow: 0 0 0 3px rgb(22 163 74 / 45%); }
+  &:focus-visible { outline: none; box-shadow: 0 0 0 3px ${({ theme }) => theme.colors.GREEN[600]}; }
 `;
 
-// The guide's own yellow, so that it is not taken for one of the page's buttons (the chosen speed is slate).
-const CloseButton = styled(Button)`
-  && {
-    padding: 10px 24px;
-    background: ${({ theme }) => theme.colors.YELLOW[300]};
-    box-shadow: 0 0 0 4px rgb(252 211 77 / 35%);
-    color: ${({ theme }) => theme.colors.GRAY[900]};
-    font-size: 15px;
-    font-weight: 700;
-  }
-  &&:hover:not(:disabled) { background: ${({ theme }) => theme.colors.YELLOW[400]}; }
-  &&:focus-visible { outline: 2px solid ${({ theme }) => theme.colors.GRAY[900]}; outline-offset: 3px; }
-`;
-
-// When the notes do not fit beside the parts: all of them in one list, in the middle of the screen below the bar.
+// When the notes do not fit beside the parts: all of them in one list, in the middle of the screen below the way on.
 const ListArea = styled.div`
   position: absolute;
   right: 0;
@@ -364,7 +365,7 @@ const Badge = styled(Marker)`
 
 const ARROW_SIZE = 10;
 
-const NoteBox = styled.div<{ $side: Note["side"] | null }>`
+const NoteBox = styled.div<{ $side: Note["side"] | null; $oneLine?: boolean; $start?: boolean }>`
   position: absolute;
   top: 0;
   left: 0;
@@ -389,6 +390,14 @@ const NoteBox = styled.div<{ $side: Note["side"] | null }>`
     font-size: 14px;
   }
 
+  ${({ $oneLine }) =>
+    $oneLine &&
+    css`
+      max-width: min(560px, calc(100vw - ${2 * EDGE}px));
+      padding: 8px 12px;
+      b { display: inline; margin: 0 8px 0 0; }
+    `}
+
   &::before {
     content: "";
     position: absolute;
@@ -409,20 +418,38 @@ const NoteBox = styled.div<{ $side: Note["side"] | null }>`
   }
 `;
 
+const nudge = keyframes`
+  0%, 100% { transform: translateY(0); }
+  30% { transform: translateY(4px); }
+  60% { transform: translateY(-2px); }
+`;
+
+// The way on, in green: what to press to start (or go on with) the discussion. It nudges when the learner clicks
+// elsewhere.
+const StartNote = styled(NoteBox)`
+  max-width: min(360px, calc(100vw - ${2 * EDGE}px));
+  background: ${({ theme }) => theme.colors.GREEN[50]};
+  color: ${({ theme }) => theme.colors.GREEN[900]};
+  font-weight: 600;
+  &[data-nudge] { animation: ${nudge} 0.45s ease-out 2; }
+`;
+
 type ClassroomGuideProps = {
   open: boolean;
-  /** The discussion was paused for the guide (and goes on when it closes). */
-  paused: boolean;
-  onClose: (via: "button" | "escape") => void;
+  /** Opened by itself on the first visit: the note under "Resume discussion" says "start", not "go on". */
+  first: boolean;
+  /** "resume": the guide's "Resume discussion" (the page starts the discussion); "click": a click anywhere, when
+   * there is nothing to resume. */
+  onClose: (via: "resume" | "escape" | "click") => void;
 };
 
-export function ClassroomGuide({ open, paused, onClose }: ClassroomGuideProps) {
+export function ClassroomGuide({ open, first, onClose }: ClassroomGuideProps) {
   const { t } = useI18n();
-  const titleId = useId();
   const dialog = useRef<HTMLDialogElement>(null);
-  const bar = useRef<HTMLDivElement>(null);
+  const startNote = useRef<HTMLDivElement>(null);
   const noteElements = useRef<Partial<Record<Part, HTMLDivElement | null>>>({});
   const [layout, setLayout] = useState<Layout | null>(null);
+  const [nudged, setNudged] = useState(0);
 
   useEffect(() => {
     const element = dialog.current;
@@ -450,9 +477,10 @@ export function ClassroomGuide({ open, paused, onClose }: ClassroomGuideProps) {
         const element = noteElements.current[part];
         if (element) sizes[part] = { w: element.offsetWidth, h: element.offsetHeight };
       }
-      const barBox = bar.current ? boxOf(bar.current) : { x: 0, y: 0, w: 0, h: 0 };
+      const note = startNote.current;
+      const startSize = note ? { w: note.offsetWidth, h: note.offsetHeight } : null;
       const view = { w: document.documentElement.clientWidth, h: window.innerHeight };
-      const next = layOut(view, barBox, sizes);
+      const next = layOut(view, sizes, startSize);
       const key = JSON.stringify(next);
       if (key !== last) {
         last = key;
@@ -471,10 +499,14 @@ export function ClassroomGuide({ open, paused, onClose }: ClassroomGuideProps) {
   return (
     <Dialog
       ref={dialog}
-      aria-labelledby={titleId}
+      aria-label={t("guideTitle")}
       onCancel={(event) => {
         event.preventDefault(); // the page closes it, so that it can resume the discussion
         onClose("escape");
+      }}
+      onClick={() => {
+        if (shown?.start) setNudged((n) => n + 1); // point at the way on again
+        else if (shown) onClose("click");
       }}
     >
       <Shade aria-hidden="true">
@@ -494,23 +526,8 @@ export function ClassroomGuide({ open, paused, onClose }: ClassroomGuideProps) {
           </g>
         ))}
       </Shade>
-      <Bar
-        ref={bar}
-        style={shown?.barEnd != null ? { right: "auto", width: shown.barEnd, borderBottomRightRadius: 12 } : undefined}
-      >
-        <div>
-          <h2 id={titleId}>{t("guideTitle")}</h2>
-          <p>{t("guideIntro")}</p>
-        </div>
-        <footer>
-          {paused ? <p>{t("guidePausedNote")}</p> : null}
-          <CloseButton autoFocus onClick={() => onClose("button")}>
-            {t("guideStart")}
-          </CloseButton>
-        </footer>
-      </Bar>
       {listed.length > 0 ? (
-        <ListArea style={{ top: shown?.bar ?? 57 }}>
+        <ListArea style={{ top: shown?.listTop ?? EDGE }}>
           <List>
             {PARTS.filter(({ part }) => listed.includes(part))
               .sort((a, b) => a.n - b.n)
@@ -529,9 +546,7 @@ export function ClassroomGuide({ open, paused, onClose }: ClassroomGuideProps) {
       {numbered.map((part) => {
         const hole = shown?.holes.find((h) => h.part === part);
         if (!shown || !hole) return null;
-        // Fully on screen, and out from under the bar for a part whose top it covers.
-        const underBar = shown.barEnd === null || hole.box.x < shown.barEnd;
-        const top = Math.max(hole.box.y, (underBar ? shown.bar : 0) + BADGE / 2 + 2);
+        const top = Math.max(hole.box.y, BADGE / 2 + 2); // fully on screen
         return (
           <Badge key={part} aria-hidden="true" style={{ left: hole.box.x, top }}>
             {numberOf(part)}
@@ -547,6 +562,7 @@ export function ClassroomGuide({ open, paused, onClose }: ClassroomGuideProps) {
               noteElements.current[part] = element;
             }}
             $side={note?.side ?? null}
+            $oneLine={part === ONE_LINE}
             aria-hidden={note ? undefined : true}
             style={note ? ({ left: note.x, top: note.y, "--arrow": `${note.arrow}px` } as CSSProperties) : undefined}
           >
@@ -558,6 +574,32 @@ export function ClassroomGuide({ open, paused, onClose }: ClassroomGuideProps) {
           </NoteBox>
         );
       })}
+      <StartNote
+        key={nudged}
+        ref={startNote}
+        $side={shown?.start?.note.side ?? null}
+        data-nudge={nudged > 0 ? "" : undefined}
+        aria-hidden={shown?.start ? undefined : true}
+        style={
+          shown?.start
+            ? ({ left: shown.start.note.x, top: shown.start.note.y, "--arrow": `${shown.start.note.arrow}px` } as CSSProperties)
+            : undefined
+        }
+      >
+        {t(first ? "guideStartHint" : "guideResumeHint")}
+      </StartNote>
+      {shown?.start ? (
+        <StartButton
+          type="button"
+          autoFocus
+          aria-label={t("resumeDiscussion")}
+          style={{ left: shown.start.button.x, top: shown.start.button.y, width: shown.start.button.w, height: shown.start.button.h }}
+          onClick={(event) => {
+            event.stopPropagation();
+            onClose("resume");
+          }}
+        />
+      ) : null}
     </Dialog>
   );
 }
