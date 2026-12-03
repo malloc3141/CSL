@@ -229,3 +229,21 @@ async def test_classroom_without_usable_peers_is_asked_once_more(monkeypatch):
     with pytest.raises(PipelineError, match="no peers"):
         await BaselinePipeline().build_classroom(Session("s", "Seasons", "en", 60))
     assert client.complete_json.await_count == 2
+
+
+@pytest.mark.parametrize("language, shown, hidden", [
+    ("ko", "흔한 오개념에서", "From a common misconception"),
+    ("en", "From a common misconception", "흔한 오개념에서"),
+])
+async def test_classroom_origin_example_is_in_the_session_language(monkeypatch, language, shown, hidden):
+    # The model copies the example word for word, so an English one ended up on Korean classroom cards.
+    from unittest.mock import AsyncMock
+
+    from app.session import Session
+
+    client = AsyncMock()
+    client.complete_json.return_value = {"focus": "Why?", "tutor": {}, "peers": [{"name": "Min", "beliefs": []}]}
+    monkeypatch.setattr(llm_module, "_llm", client)
+    await BaselinePipeline().build_classroom(Session("s", "Seasons", language, 60))
+    system = client.complete_json.await_args.args[0][0]["content"]
+    assert shown in system and hidden not in system

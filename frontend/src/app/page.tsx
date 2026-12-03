@@ -1,6 +1,7 @@
 "use client";
 
 import { useI18n } from "@/i18n";
+import { errorText, startErrorText } from "@/i18n/errors";
 import { useEffect, useLayoutEffect, useReducer, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { ArrowLeft, ArrowRight, ChevronDown, CornerDownLeft } from "lucide-react";
@@ -18,6 +19,7 @@ import {
   LoginCard,
 } from "@/common/components";
 import {
+  ApiError,
   createSession,
   fetchHealth,
   readSurveyRecord,
@@ -388,7 +390,9 @@ export default function Home() {
       if (code) rememberAccessCode(code);
       setCurrentSessionId(created.sessionId);
     } catch (cause) {
-      setCreateError(cause instanceof Error ? cause.message : String(cause));
+      setCreateError(
+        cause instanceof ApiError ? startErrorText(cause.status, t, cause.message) : startErrorText(undefined, t),
+      );
     } finally {
       setCreating(false);
     }
@@ -415,8 +419,8 @@ export default function Home() {
           }),
         ...snapshot.participants
           .filter((participant) => participant.role === "tutor")
-          .map((participant) => ({
-            name: participant.name,
+          .map(() => ({
+            name: discussionT("tutor"), // the server names the tutor "Tutor" in every language
             peerIndex: null,
             basis: discussionT("tutorBasis"),
             belief: discussionT("tutorBelief"),
@@ -427,7 +431,7 @@ export default function Home() {
 
   const problem = error ? (
     <ErrorNote role="alert">
-      {error.message}
+      {errorText(error, t)}
       <Button variant="ghost" onClick={actions.resume}>
         {t("tryAgain")}
       </Button>

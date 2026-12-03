@@ -1,6 +1,7 @@
 "use client";
 
 import { useI18n } from "@/i18n";
+import { errorText } from "@/i18n/errors";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { CSSProperties, KeyboardEvent, PointerEvent } from "react";
 import { useRouter } from "next/navigation";
@@ -186,6 +187,7 @@ export default function ChatPage() {
   const router = useRouter();
   const sessionId = useCurrentSessionId();
   const { snapshot, connection, error, actions, typingHeld } = useCslSession(sessionId ?? null);
+  const { t: discussionT } = useI18n(snapshot?.language);
   const [draft, setDraft] = useState("");
   const composing = useRef(false);
   const continueWhileEditing = useRef(false);
@@ -278,8 +280,15 @@ export default function ChatPage() {
 
   const phase = snapshot?.phase ?? null;
   const status = snapshot?.status ?? null;
-  const messages = snapshot ? snapshot.messages.filter((message) => message.channel === "discussion") : [];
-  const active = snapshot?.activeTurn?.channel === "discussion" ? snapshot.activeTurn : null;
+  // The server names the tutor "Tutor" in every language: show it in the discussion's language.
+  const tutorName = discussionT("tutor");
+  const messages = snapshot
+    ? snapshot.messages
+        .filter((message) => message.channel === "discussion")
+        .map((message) => (message.role === "tutor" ? { ...message, speakerName: tutorName } : message))
+    : [];
+  const activeTurn = snapshot?.activeTurn?.channel === "discussion" ? snapshot.activeTurn : null;
+  const active = activeTurn?.role === "tutor" ? { ...activeTurn, speakerName: tutorName } : activeTurn;
   const messageCount = messages.length;
   const activeText = active?.text ?? null;
 
@@ -347,7 +356,9 @@ export default function ChatPage() {
     );
   }
 
-  const participants = snapshot?.participants ?? [];
+  const participants = (snapshot?.participants ?? []).map((participant) =>
+    participant.role === "tutor" ? { ...participant, name: tutorName } : participant,
+  );
   const person = participants.find((participant) => participant.id === selected) ?? null;
   const versions = person && snapshot ? snapshot.states[person.id] : undefined;
   const pace = snapshot?.pace ?? null;
@@ -387,7 +398,7 @@ export default function ChatPage() {
 
   const openPanel = (id: string, from: "list" | "message") => {
     setSeen({ ...(seen ?? {}), ...(selected ? { [selected]: versionOf(selected) } : {}), [id]: versionOf(id) });
-    const shown = participants.find((participant) => participant.id === id);
+    const shown = snapshot?.participants.find((participant) => participant.id === id); // the server's name, for the log
     const about = {
       peer_id: id,
       peer_name: shown?.name ?? null,
@@ -549,7 +560,7 @@ export default function ChatPage() {
           snapshot={snapshot}
           flash={flash}
           bottom={bottom}
-          errorMessage={error?.message}
+          errorMessage={error ? errorText(error, t) : undefined}
           draft={draft}
           waiting={waiting}
           canSend={Boolean(snapshot) && !ended && connection === "open"}

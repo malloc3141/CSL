@@ -78,10 +78,14 @@ export function LoginCard({
         setError(null);
         try {
           const result = await signIn(name);
-          if ("error" in result) throw new Error(result.error);
-          onSignedIn?.();
-        } catch (cause) {
-          setError(cause instanceof Error ? cause.message : String(cause));
+          if ("error" in result) {
+            // The server's text is English; the only status it answers a sign-in with is 422 (the nickname).
+            setError(result.status === 422 ? t("signInErrorName") : result.status ? t("errorGeneric") : t("errorNetwork"));
+          } else {
+            onSignedIn?.();
+          }
+        } catch {
+          setError(t("errorNetwork"));
         } finally {
           setBusy(false);
         }

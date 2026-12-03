@@ -26,6 +26,12 @@ from .base import Classroom, InitResult, PipelineError, SpeakerDecision, StateUp
 log = logging.getLogger("csl.baseline")
 
 LANG = {"ko": "Korean (natural spoken 존댓말, '-요' endings)", "en": "English"}
+# Examples for a peer's "origin", in the session's language: the model copies an example word for word, so
+# an English one ends up on a Korean classroom card.
+ORIGIN_EXAMPLES = {
+    "ko": "'내 설명에서' or '이 주제의 흔한 오개념에서'",
+    "en": "'From your explanation' or 'From a common misconception'",
+}
 ACCURACY = {"correct", "partial", "incorrect"}
 
 INIT_SYSTEM = """You are the setup guide of a learning app. In the app, simulated classmates with incomplete understanding discuss a topic so that the learner notices gaps in their own understanding. You are running a short setup chat before the discussion.
@@ -117,7 +123,7 @@ Schema:
   "peers": [
     {{
       "name": "a short given name",
-      "origin": "short phrase: where this peer's thinking comes from, e.g. 'From your explanation' or 'From a common misconception'",
+      "origin": "short phrase: where this peer's thinking comes from, e.g. {origin_examples}",
       "description": "one sentence for the peer's card: what this student thinks",
       "beliefs": [{{"text": "a fact this student accepts", "accuracy": "correct|partial|incorrect"}}],
       "explanation": "{explanation}",
@@ -281,7 +287,10 @@ class BaselinePipeline:
         system_template: str = CLASSROOM_SYSTEM,
     ) -> Classroom:
         n = self.settings.peer_count
-        system = system_template.format(n=n, lang=LANG[session.language], explanation=explanation)
+        system = system_template.format(
+            n=n, lang=LANG[session.language], explanation=explanation,
+            origin_examples=ORIGIN_EXAMPLES[session.language],
+        )
         if peer_rules:
             system += "\n" + peer_rules
         messages = [

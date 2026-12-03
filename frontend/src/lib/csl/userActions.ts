@@ -1,7 +1,7 @@
 "use server";
 
 import { cookies } from "next/headers";
-import { API_URL, readJson } from "./http";
+import { API_URL, ApiError, readJson } from "./http";
 import { USER_COOKIE } from "./serverUser";
 import type { LoginResponse } from "./protocol";
 
@@ -14,7 +14,8 @@ export async function signIn(name: string) {
       body: JSON.stringify({ name }),
     }));
   } catch (cause) {
-    return { error: cause instanceof Error ? cause.message : String(cause) };
+    // `status` is undefined when the server was not reached.
+    return { error: cause instanceof Error ? cause.message : String(cause), status: cause instanceof ApiError ? cause.status : undefined };
   }
 
   (await cookies()).set(USER_COOKIE, result.user.userId, {

@@ -139,7 +139,7 @@ Server → client: `{ "type", "seq", "ts", "data" }`
 | `turn.cancelled` | `{ turnId, reason }` |
 | `state.updated` | `{ update: StateVersion }` |
 | `user.invited` | `{ turnId }` |
-| `error` | `{ code, message, recoverable }` |
+| `error` | `{ code, message, recoverable }`; `message` is English, for logs and `/admin`. The product pages show a text per `code` (`frontend/src/i18n/errors.ts`): give a new code an entry there |
 
 Client → server: `{ "type", "data" }` with `init.reply`, `init.finish`, `discussion.start` (`{ language? }`),
 `user.message`, `control.pause`, `control.resume`, `control.step`, `control.set_pace`, `session.end`,
