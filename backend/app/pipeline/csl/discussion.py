@@ -154,14 +154,18 @@ PEERS_BETWEEN_TUTOR = 2
 INTERVENTIONS = {"off_topic": "refocus", "stagnation": "unstick", "missing_information": "inform"}
 
 DISCUSSION_MODERATOR = """Choose who should reply to the latest turn. Give a question to someone who can answer it. If classmates keep making the same point, bring in the tutor to move the discussion forward or close if the exchange has run its course. Invite the learner when their view would help. Close when the learner wants to finish.
-Return JSON with action from the available choices. For a peer, set speaker to one of the eligible student IDs."""
+Return JSON with action from the available choices. For a peer, set speaker to one of the eligible student IDs. Return only action and speaker."""
 
 DISCUSSION_PEER = """Talk like a classmate. Respond to the point they're making. A sentence or two is usually enough, and a brief agreement is fine."""
 
 DISCUSSION_TUTOR = "Speak directly to the group as their tutor."
 DISCUSSION_TUTOR_ACTIONS = {
     "open": "Ask one concrete question about the focus to get people talking.",
-    "reply": "Answer the last speaker's question or respond to their point. If the group is repeating itself, offer a concrete way to settle the point.",
+    "reply": (
+        "Answer the last speaker's question or respond to their point. If the group is repeating itself, offer a "
+        "concrete way to settle the point. Keep it to one short paragraph of a few plain sentences, without lists or "
+        "headings."
+    ),
     "invite": "Ask the learner one concrete question about the students' discussion. Leave the answer to them.",
     "close": "Wrap up in a sentence or two using what people actually said. Leave a real disagreement visible.",
 }
@@ -628,7 +632,7 @@ async def speak(
         if attempt == 1 and opening:
             await turn.write(opening)
         else:
-            await _stream_speech(request, turn, learner_led=True)
+            await _stream_speech(request, turn, learner_led=True, tutor=agent.role == "tutor")
         await turn.flush()
         delivered = turn.spoken
         if peer_sink:
@@ -649,9 +653,17 @@ async def speak(
     raise PipelineError("The speaker could not produce a reply. Resume to try this turn again.")
 
 
-async def _stream_speech(request: list[dict[str, Any]], out: TextSink, *, learner_led: bool = False) -> None:
+# Reply budget of a learner-led tutor turn: a one-paragraph answer in Korean (about 0.9 characters per
+# token) was measured at up to 529 tokens, and at 400 it was cut mid-sentence in front of the learner.
+LEARNER_LED_TUTOR_MAX_TOKENS = 700
+
+
+async def _stream_speech(
+    request: list[dict[str, Any]], out: TextSink, *, learner_led: bool = False, tutor: bool = False,
+) -> None:
     client = get_llm()
-    limit = sonnet_token_limit(client, 400, 1200) if learner_led else 400
+    base = LEARNER_LED_TUTOR_MAX_TOKENS if learner_led and tutor else 400
+    limit = sonnet_token_limit(client, base, 1200) if learner_led else base
     async for chunk in client.stream(request, temperature=0.8, max_tokens=limit):
         await out.write(chunk)
 

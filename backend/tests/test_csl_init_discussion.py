@@ -15,6 +15,7 @@ from test_llm import FakeStream, make_llm, reply, usage
     (CslInitPipeline, "peer1", "anthropic/claude-sonnet-5.5", "", 1200),
     (CslInitPipeline, "tutor", "openai/gpt-5.5", "anthropic/claude-sonnet-5.5", 1200),
     (CslInitPipeline, "peer1", "anthropic/claude-sonnet-5.5", "openai/gpt-5.5", 400),
+    (CslInitPipeline, "tutor", "anthropic/claude-haiku-5.5", "", 700),
     (CslPipeline, "tutor", "anthropic/claude-sonnet-5.5", "", 400),
 ])
 async def test_speech_budget_uses_the_active_model_and_pipeline(pipeline, speaker, configured, override, limit,
@@ -31,8 +32,11 @@ async def test_speech_budget_uses_the_active_model_and_pipeline(pipeline, speake
 @pytest.mark.parametrize(("pipeline", "main", "fast", "override_fast", "limits"), [
     (CslInitPipeline, "another-model", "anthropic/claude-sonnet-5.5", "", (1200, 1800)),
     (CslInitPipeline, "anthropic/claude-sonnet-5.5", "", "", (1200, 1800)),
-    (CslInitPipeline, "anthropic/claude-sonnet-5.5", "anthropic/claude-sonnet-5.5", "another-model", (150, 700)),
-    (CslPipeline, "anthropic/claude-sonnet-5.5", "", "", (150, 700)),
+    (CslInitPipeline, "anthropic/claude-sonnet-5.5", "anthropic/claude-sonnet-5.5", "another-model", (150, 1200)),
+    (CslInitPipeline, "another-model", "", "", (150, 1200)),
+    (CslPipeline, "anthropic/claude-sonnet-5.5", "", "", (150, 1200)),
+    (CslShortenPipeline, "anthropic/claude-sonnet-5.5", "", "", (150, 1200)),
+    (CslShortenPipeline, "another-model", "", "", (150, 1200)),
 ])
 async def test_moderation_and_state_budgets_follow_the_active_fast_model(
     pipeline, main, fast, override_fast, limits, tmp_path, monkeypatch,

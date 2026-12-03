@@ -8,6 +8,7 @@ import httpx
 import pytest
 
 from app import llm as llm_module
+from app.llm import TruncatedModelJSON
 from app.main import create_app
 from app.orchestrator import Connection, SessionRunner
 from app.pipeline.csl import CslPipeline
@@ -89,6 +90,7 @@ def tracker(monkeypatch):
                 self.graded.append(payload)
                 return await self.grade(payload)
             assert messages[0]["content"][1]["text"] == _state_updates.PROPOSAL_ROLE
+            assert kwargs.get("reject_truncated") is True  # a cut-off proposal must not be applied
             tail = messages[-1]["content"][-1]["text"]
             peer_id = next(pid for pid, name in (("peer1", "Ada"), ("peer2", "Kai"))
                            if f"Student: {name} ({pid})" in tail)
@@ -272,6 +274,54 @@ async def test_provider_failure_has_a_separate_event_from_an_edit_rejection(clas
     assert kind == "state.proposal_failed"
     assert data["agentId"] == "peer1" and data["turnNumber"] == 1
     assert "private provider detail" not in json.dumps(data)
+
+
+async def test_cut_off_proposal_keeps_the_state_and_does_not_hide_another_peers_update(classroom, tracker):
+    message = commit(classroom, EVIDENCE)
+    before = classroom.dump()
+    events = []
+    classroom.log = lambda kind, data: events.append((kind, data))
+    tracker.by_student["peer1"] = TruncatedModelJSON("model reply was cut off at max_tokens=1200")
+    question = "Who chose the date shown on this card?"
+    tracker.by_student["peer2"] = proposal(question_edits=[{"op": "add", "text": question}])
+    [update] = await CslPipeline().update_states(classroom, message)
+    assert update.agent_id == "peer2" and update.state.open_questions == [question]
+    assert classroom.dump() == before
+    assert [(kind, data) for kind, data in events if kind != "state.proposal_citation"] == [(
+        "state.proposal_rejected",
+        {"agentId": "peer1", "turnNumber": message.turn_number, "reason": "truncated",
+         "detail": f"reply cut off at {_state_updates.PROPOSAL_MAX_TOKENS} tokens"},
+    )]
+
+
+async def test_cut_off_but_closed_proposal_reply_is_not_stored(classroom, monkeypatch, tmp_path):
+    """Through the real client: JSON mode returns a closed object even when the reply was cut off."""
+    from test_llm import make_llm, reply, usage
+
+    del classroom.scratch["baseline"]["tutor"]["reference"]  # no grading calls
+    cut_off = proposal(belief_edits=[{"op": "revise", "id": LEGACY_ID, "text": "A cataloging"}])
+    question = "Who chose the date shown on this card?"
+    replies = {
+        "peer1": reply(json.dumps(cut_off), usage(_state_updates.PROPOSAL_MAX_TOKENS), "length"),
+        "peer2": reply(json.dumps(proposal(question_edits=[{"op": "add", "text": question}])), usage(90), "stop"),
+    }
+    client, provider = make_llm(tmp_path, [])
+
+    async def create(**kwargs):
+        provider.calls.append(kwargs)
+        tail = kwargs["messages"][-1]["content"][-1]["text"]
+        return replies["peer1" if "Student: Ada (peer1)" in tail else "peer2"]
+
+    provider.create = create
+    monkeypatch.setattr(llm_module, "_llm", client)
+    events = []
+    classroom.log = lambda kind, data: events.append((kind, data))
+    [update] = await CslPipeline().update_states(classroom, commit(classroom, EVIDENCE))
+    assert update.agent_id == "peer2" and update.state.open_questions == [question]
+    assert [r["max_tokens"] for r in provider.calls] == [_state_updates.PROPOSAL_MAX_TOKENS] * 2  # no retry
+    assert [data["reason"] for kind, data in events if kind == "state.proposal_rejected"] == ["truncated"]
+    assert not any(kind == "state.proposal_failed" for kind, _ in events)
+    assert "A cataloging" not in json.dumps([data for _, data in events])
 
 
 async def test_citation_and_rejection_logs_are_admin_only(classroom, tracker, settings):

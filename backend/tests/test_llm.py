@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.llm import LLM, REASONING_ONLY, InvalidModelJSON, reasoning_param
+from app.llm import LLM, REASONING_ONLY, InvalidModelJSON, TruncatedModelJSON, reasoning_param
 from app.pipeline.base import PipelineError
 from helpers import make_settings
 
@@ -22,10 +22,14 @@ def usage(completion: int, reasoning: int = 0) -> SimpleNamespace:
 
 
 class FakeStream:
-    def __init__(self, texts: list[str], final_usage: SimpleNamespace):
+    def __init__(self, texts: list[str], final_usage: SimpleNamespace, finish: str | None = None):
         self.chunks = [
             SimpleNamespace(usage=None, choices=[SimpleNamespace(delta=SimpleNamespace(content=t))]) for t in texts
-        ] + [SimpleNamespace(usage=final_usage, choices=[])]
+        ]
+        if finish is not None:  # The last chunk with choices carries the finish reason and no text.
+            last = SimpleNamespace(delta=SimpleNamespace(content=None), finish_reason=finish)
+            self.chunks.append(SimpleNamespace(usage=None, choices=[last]))
+        self.chunks.append(SimpleNamespace(usage=final_usage, choices=[]))
 
     def __aiter__(self):
         return self._gen()
@@ -58,8 +62,11 @@ def make_llm(tmp_path, replies, **settings) -> tuple[LLM, FakeCompletions]:
     return llm, completions
 
 
-def reply(text: str, u: SimpleNamespace) -> SimpleNamespace:
-    return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=text))], usage=u)
+def reply(text: str, u: SimpleNamespace, finish: str | None = None) -> SimpleNamespace:
+    choice = SimpleNamespace(message=SimpleNamespace(content=text))
+    if finish is not None:
+        choice.finish_reason = finish
+    return SimpleNamespace(choices=[choice], usage=u)
 
 
 def test_reasoning_param():
@@ -108,6 +115,77 @@ async def test_reply_eaten_by_reasoning_gives_a_clear_error(tmp_path):
     llm, fake = make_llm(tmp_path, [FakeStream(["Hel", "lo"], usage(5))])
     assert [c async for c in llm.stream([{"role": "user", "content": "x"}])] == ["Hel", "lo"]
     assert fake.calls[0]["stream"] and fake.calls[0]["stream_options"] == {"include_usage": True}
+
+
+# In JSON mode the provider closes the object it was writing when the reply hits max_tokens.
+CUT_OFF = '{"changed": true, "explanation": "북반구에서 욕조"}'
+CUT_OFF_UNCLOSED = '{"changed": true, "explanation": "북반구에서 욕조'
+
+
+@pytest.mark.parametrize(("text", "finish", "completion"), [
+    (CUT_OFF, "length", 40),            # the finish reason decides when the provider reports one
+    (CUT_OFF, None, 50),                # no finish reason: the whole budget was used
+    (CUT_OFF_UNCLOSED, "length", 50),   # unparsable too, but retrying with the same budget would not help
+])
+async def test_reject_truncated_fails_at_once_on_a_cut_off_reply(tmp_path, text, finish, completion):
+    llm, fake = make_llm(tmp_path, [reply(text, usage(completion), finish), reply('{"changed": false}', usage(5))])
+    with pytest.raises(TruncatedModelJSON) as err:
+        await llm.complete_json([{"role": "user", "content": "x"}], max_tokens=50, reject_truncated=True)
+    assert isinstance(err.value, InvalidModelJSON)
+    assert len(fake.calls) == 1  # no second attempt
+    assert fake.calls[0]["response_format"] == {"type": "json_object"} and fake.calls[0]["max_tokens"] == 50
+
+
+@pytest.mark.parametrize(("finish", "completion", "max_tokens"), [
+    ("stop", 50, 50),   # a reported "stop" at exactly the budget is complete
+    (None, 49, 50),
+    (None, 80, None),   # without max_tokens the fallback never applies
+])
+async def test_reject_truncated_keeps_a_reply_that_was_not_cut_off(tmp_path, finish, completion, max_tokens):
+    llm, fake = make_llm(tmp_path, [reply(CUT_OFF, usage(completion), finish)])
+    data = await llm.complete_json([{"role": "user", "content": "x"}], max_tokens=max_tokens, reject_truncated=True)
+    assert data == {"changed": True, "explanation": "북반구에서 욕조"} and len(fake.calls) == 1
+
+
+@pytest.mark.parametrize(("finish", "completion"), [("length", 40), (None, 50)])
+async def test_without_the_opt_in_a_cut_off_reply_behaves_as_before(tmp_path, finish, completion):
+    llm, fake = make_llm(tmp_path, [reply(CUT_OFF, usage(completion), finish)])
+    assert await llm.complete_json([{"role": "user", "content": "x"}], max_tokens=50) == {
+        "changed": True, "explanation": "북반구에서 욕조",
+    }
+    assert len(fake.calls) == 1
+
+    # An unparsable cut-off reply is still retried, and complete() still returns the text as it came.
+    llm, fake = make_llm(tmp_path, [reply(CUT_OFF_UNCLOSED, usage(completion), finish), reply('{"a": 1}', usage(5))])
+    assert await llm.complete_json([{"role": "user", "content": "x"}], max_tokens=50) == {"a": 1}
+    assert len(fake.calls) == 2
+    llm, _ = make_llm(tmp_path, [reply(CUT_OFF, usage(completion), finish)])
+    assert await llm.complete([{"role": "user", "content": "x"}], max_tokens=50, json_mode=True) == CUT_OFF
+
+
+async def test_llm_call_log_marks_a_cut_off_reply(tmp_path):
+    from app.session import Session, current_session
+
+    session = Session("s", "t", "ko", 10)
+    logged: list[dict] = []
+    session.log = lambda kind, data: logged.append(data) if kind == "llm.call" else None
+    llm, _ = make_llm(tmp_path, [
+        reply("cut", usage(40), "length"), reply("whole", usage(50), "stop"), reply("fallback", usage(50)),
+        reply("whole", usage(10)),
+        FakeStream(["Hel"], usage(10), finish="length"), FakeStream(["Hello"], usage(50), finish="stop"),
+        FakeStream(["Hello"], usage(50)), FakeStream(["Hello"], usage(5)),
+    ])
+    token = current_session.set(session)
+    try:
+        for _ in range(4):
+            await llm.complete([{"role": "user", "content": "x"}], max_tokens=50)
+        for _ in range(4):
+            assert [c async for c in llm.stream([{"role": "user", "content": "x"}], max_tokens=50)]
+    finally:
+        current_session.reset(token)
+    assert [data["kind"] for data in logged] == ["complete"] * 4 + ["stream"] * 4
+    assert [data.get("truncated") for data in logged] == [True, None, True, None, True, None, True, None]
+    assert all(data["completionTokens"] for data in logged)
 
 
 async def test_session_id_is_sent_for_sticky_caching_and_dropped_if_rejected(tmp_path):

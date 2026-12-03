@@ -9,8 +9,8 @@
 
 Every call is logged to the session's event log as `llm.call` (model, latency,
 and when the provider reports them: token usage, cost, reasoning tokens, prompt
-tokens read from / written to the prompt cache), which is what you need for
-cost and latency numbers later.
+tokens read from / written to the prompt cache; `truncated` when the reply was
+cut off at max_tokens), which is what you need for cost and latency numbers later.
 
 The model ids come from backend/.env (OPENROUTER_MODEL, OPENROUTER_MODEL_FAST)
 unless an override was set at runtime from the admin page (set_model_override);
@@ -33,6 +33,13 @@ Messages = list[dict[str, str]]
 
 class InvalidModelJSON(PipelineError):
     """The model returned text, but its JSON could not be parsed after the allowed attempts."""
+
+
+class TruncatedModelJSON(InvalidModelJSON):
+    """complete_json(reject_truncated=True): the reply was cut off at max_tokens.
+
+    In JSON mode the provider may still close the object it was writing, so the cut-off reply can parse.
+    """
 
 
 # Runtime override of the model ids: (model, model_fast). "" = use the .env value.
@@ -108,6 +115,18 @@ REASONING_ONLY = (
 )
 
 
+def _truncated(finish_reason: Any, usage: Any, max_tokens: Optional[int]) -> bool:
+    """True if the reply was cut off at max_tokens.
+
+    The finish reason decides when the provider reports one; without it, a reply that used the whole
+    max_tokens budget counts as cut off.
+    """
+    if finish_reason:
+        return finish_reason == "length"
+    completion = getattr(usage, "completion_tokens", None)
+    return bool(max_tokens) and isinstance(completion, int) and completion >= max_tokens
+
+
 class LLM:
     def __init__(self, settings: Settings):
         self.settings = settings
@@ -179,7 +198,10 @@ class LLM:
         main, quick = effective_models(self.settings)
         return model or (quick if fast and quick else main)
 
-    def _log(self, kind: str, model: str, started: float, usage: Any, chars: int, error: Optional[str] = None) -> None:
+    def _log(
+        self, kind: str, model: str, started: float, usage: Any, chars: int, error: Optional[str] = None,
+        *, truncated: bool = False,
+    ) -> None:
         session = current_session.get()
         if session is None:
             return
@@ -210,6 +232,8 @@ class LLM:
             cost = getattr(usage, "cost", None)
             if isinstance(cost, (int, float)):
                 data["cost"] = cost
+        if truncated:  # The reply was cut off at max_tokens (only present when it happened).
+            data["truncated"] = True
         if error:
             data["error"] = error
         session.log("llm.call", data)
@@ -225,7 +249,7 @@ class LLM:
     ) -> AsyncIterator[str]:
         """Yield text chunks as the model produces them."""
         name = self._model(model, fast)
-        started, usage, chars = time.monotonic(), None, 0
+        started, usage, chars, finish = time.monotonic(), None, 0, None
         kwargs = self._base_kwargs(name, messages, temperature, max_tokens)
         kwargs.update(stream=True, stream_options={"include_usage": True})
         async with self._sem:
@@ -238,13 +262,16 @@ class LLM:
                 async for chunk in stream:
                     if getattr(chunk, "usage", None):
                         usage = chunk.usage
+                    if chunk.choices:
+                        # The finish reason arrives on the last chunk that has choices.
+                        finish = getattr(chunk.choices[0], "finish_reason", None) or finish
                     if chunk.choices and chunk.choices[0].delta.content:
                         text = chunk.choices[0].delta.content
                         chars += len(text)
                         yield text
             finally:
                 await stream.close()
-                self._log("stream", name, started, usage, chars)
+                self._log("stream", name, started, usage, chars, truncated=_truncated(finish, usage, max_tokens))
         if not chars and usage is not None and _reasoning_only(usage):
             raise PipelineError(REASONING_ONLY)
 
@@ -258,6 +285,22 @@ class LLM:
         max_tokens: Optional[int] = None,
         json_mode: bool = False,
     ) -> str:
+        text, _ = await self._complete(
+            messages, model=model, fast=fast, temperature=temperature, max_tokens=max_tokens, json_mode=json_mode
+        )
+        return text
+
+    async def _complete(
+        self,
+        messages: Messages,
+        *,
+        model: Optional[str],
+        fast: bool,
+        temperature: float,
+        max_tokens: Optional[int],
+        json_mode: bool,
+    ) -> tuple[str, bool]:
+        """complete(), also returning whether the reply was cut off at max_tokens."""
         name = self._model(model, fast)
         started = time.monotonic()
         kwargs = self._base_kwargs(name, messages, temperature, max_tokens)
@@ -269,12 +312,14 @@ class LLM:
             except Exception as exc:
                 self._log("complete", name, started, None, 0, repr(exc))
                 raise
-        text = (resp.choices[0].message.content or "") if resp.choices else ""
+        choice = resp.choices[0] if resp.choices else None
+        text = (choice.message.content or "") if choice is not None else ""
         usage = getattr(resp, "usage", None)
-        self._log("complete", name, started, usage, len(text))
+        truncated = _truncated(getattr(choice, "finish_reason", None), usage, max_tokens)
+        self._log("complete", name, started, usage, len(text), truncated=truncated)
         if not text and usage is not None and _reasoning_only(usage):
             raise PipelineError(REASONING_ONLY)
-        return text
+        return text, truncated
 
     async def complete_json(
         self,
@@ -285,13 +330,20 @@ class LLM:
         temperature: float = 0.3,
         max_tokens: Optional[int] = None,
         attempts: int = 2,
+        reject_truncated: bool = False,
     ) -> dict[str, Any]:
-        """Like complete(), but returns a parsed JSON object. Retries on unparsable output."""
+        """Like complete(), but returns a parsed JSON object. Retries on unparsable output.
+
+        reject_truncated=True raises TruncatedModelJSON as soon as a reply is cut off at max_tokens, even
+        if it parses (JSON mode can close a cut-off object), and does not retry with the same budget.
+        """
         last: Exception | None = None
         for _ in range(attempts):
-            text = await self.complete(
+            text, truncated = await self._complete(
                 messages, model=model, fast=fast, temperature=temperature, max_tokens=max_tokens, json_mode=True
             )
+            if reject_truncated and truncated:
+                raise TruncatedModelJSON(f"model reply was cut off at max_tokens={max_tokens}")
             try:
                 return extract_json(text)
             except ValueError as exc:

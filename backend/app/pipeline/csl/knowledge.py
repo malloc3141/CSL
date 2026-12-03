@@ -19,6 +19,9 @@ log = logging.getLogger(__name__)
 _setup = BaselinePipeline()
 _setup_strict = BaselinePipeline(strict_setup=True)  # csl-shorten: the stricter setup chat
 EXTRACTION_TIMEOUT_SECONDS = 8.0
+# The situation is one or two sentences: measured at up to 159 tokens in English and 292 in Korean. At 120 it was
+# cut mid-sentence in every Korean call and about 40% of English ones.
+SITUATION_MAX_TOKENS = 400
 
 CLASSROOM_PEER_RULES = """- Give each peer one coherent mental model. Accurate and mistaken beliefs can coexist when they fit together. For the same circumstances, every belief, the card description, and the explanation must agree on what happens and why.
 - Write the explanation in the peer's own voice, showing how they think it works. Leave out any built-in rebuttal, counterexample, or hint at the correct answer that the peer would not infer from their own beliefs.
@@ -77,7 +80,7 @@ async def prepare_peer_context(session: Session, peer_id: str, *, respond_to: in
     try:
         budget = min(EXTRACTION_TIMEOUT_SECONDS, get_settings().turn_timeout_seconds / 4)
         async with asyncio.timeout(budget):
-            situation = (await get_llm().complete(request, fast=True, temperature=0.0, max_tokens=120)).strip()
+            situation = (await get_llm().complete(request, fast=True, temperature=0.0, max_tokens=SITUATION_MAX_TOKENS)).strip()
         if not situation:
             log.warning("Empty situation extraction for session %s", session.id)
     except Exception as exc:

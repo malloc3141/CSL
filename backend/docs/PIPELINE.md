@@ -116,6 +116,8 @@ text = await llm.complete(messages)
 data = await llm.complete_json(messages, fast=True)       # dict; fast=True uses OPENROUTER_MODEL_FAST
 ```
 
+`complete_json(..., reject_truncated=True)` raises `TruncatedModelJSON` (an `InvalidModelJSON`) without a retry when the reply was cut off at `max_tokens`; by default a cut-off reply that still parses is returned.
+
 Every call is logged (`llm.call`) with model, latency, token usage and the cost OpenRouter reports; the
 admin page (`/admin`) sums these. The model ids can be switched at runtime from the admin page, so do not
 cache `settings.openrouter_model` yourself: pass `fast=True` / `fast=False` and let `get_llm()` pick. You may

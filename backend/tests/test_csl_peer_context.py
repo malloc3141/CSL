@@ -93,7 +93,7 @@ async def test_public_extraction_is_repeatable_and_independent_of_private_state(
     assert all(call == calls[0] for call in calls)
     messages = calls[0].args[0]
     kwargs = calls[0].kwargs
-    assert (kwargs["fast"], kwargs["temperature"], kwargs["max_tokens"]) == (True, 0, 120)
+    assert (kwargs["fast"], kwargs["temperature"], kwargs["max_tokens"]) == (True, 0, 400)
     assert [b["text"] for b in messages[1]["content"][:-1]] == [
         render_message(message, session.language) for message in session.transcript
     ]

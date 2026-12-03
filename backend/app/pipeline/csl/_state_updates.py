@@ -11,13 +11,16 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from ...config import get_settings
-from ...llm import InvalidModelJSON, get_llm, sonnet_token_limit
+from ...llm import InvalidModelJSON, TruncatedModelJSON, get_llm, sonnet_token_limit
 from ...protocol import Accuracy, Belief, KnowledgeState, Message, Participant
 from ...session import Session
 from ..base import StateUpdate
 from .prompting import build_messages, session_block
 
 log = logging.getLogger("csl.knowledge")
+
+# Reply budget of a proposal (learner-led on Sonnet: 1800): Korean replies were cut off at 700.
+PROPOSAL_MAX_TOKENS = 1200
 
 PROPOSAL_ROLE = """ROLE: public knowledge-state proposer.
 Track one student's learning using only their current understanding and the public exchange. Cite new evidence in the latest message for each change. A question, confidence, bare disagreement ("Are you sure?"), or a concession without a reason normally means {"changed":false}. A student restating a conclusion they already hold, even in different words, acting on it, or proposing a new procedure without supporting evidence also means {"changed":false}. A tutor asking whether something is true has not stated it as a fact. Never guess an alternative mechanism, category, or policy to fill a gap.
@@ -293,10 +296,17 @@ async def _propose(
         PROPOSAL_ROLE_SHORTEN if shorten else PROPOSAL_ROLE, transcript, session.language, tail,
     )
     event = {"agentId": peer.id, "turnNumber": message.turn_number}
+    client = get_llm()
+    limit = sonnet_token_limit(client, PROPOSAL_MAX_TOKENS, 1800, fast=True) if learner_led else PROPOSAL_MAX_TOKENS
     try:
-        client = get_llm()
-        limit = sonnet_token_limit(client, 700, 1800, fast=True) if learner_led else 700
-        data = await client.complete_json(messages, fast=True, temperature=0.2, max_tokens=limit)
+        # A cut-off reply can still be a closed JSON object; its text would be stored half-written.
+        data = await client.complete_json(
+            messages, fast=True, temperature=0.2, max_tokens=limit, reject_truncated=True,
+        )
+    except TruncatedModelJSON:
+        session.log("state.proposal_rejected",
+                    {**event, "reason": "truncated", "detail": f"reply cut off at {limit} tokens"})
+        return None
     except InvalidModelJSON:
         session.log("state.proposal_rejected", {**event, "reason": "schema", "detail": "invalid JSON object"})
         return None
