@@ -37,6 +37,7 @@ const colors = {
   YELLOW: {
     50: "#fff6bf",
     300: "#fcd34d",
+    400: "#fbbf24",
     900: "#7a4e00",
   },
 } as const;

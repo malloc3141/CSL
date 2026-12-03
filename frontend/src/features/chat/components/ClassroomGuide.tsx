@@ -276,6 +276,20 @@ const Bar = styled.div`
   @media (max-width: 760px) { padding: 8px 12px; }
 `;
 
+// The guide's own yellow, so that it is not taken for one of the page's buttons (the chosen speed is slate).
+const CloseButton = styled(Button)`
+  && {
+    padding: 10px 24px;
+    background: ${({ theme }) => theme.colors.YELLOW[300]};
+    box-shadow: 0 0 0 4px rgb(252 211 77 / 35%);
+    color: ${({ theme }) => theme.colors.GRAY[900]};
+    font-size: 15px;
+    font-weight: 700;
+  }
+  &&:hover:not(:disabled) { background: ${({ theme }) => theme.colors.YELLOW[400]}; }
+  &&:focus-visible { outline: 2px solid ${({ theme }) => theme.colors.GRAY[900]}; outline-offset: 3px; }
+`;
+
 // When the notes do not fit beside the parts: all of them in one list, in the middle of the screen below the bar.
 const ListArea = styled.div`
   position: absolute;
@@ -471,9 +485,9 @@ export function ClassroomGuide({ open, paused, onClose }: ClassroomGuideProps) {
         </div>
         <footer>
           {paused ? <p>{t("guidePausedNote")}</p> : null}
-          <Button autoFocus onClick={() => onClose("button")}>
+          <CloseButton autoFocus onClick={() => onClose("button")}>
             {t("guideStart")}
-          </Button>
+          </CloseButton>
         </footer>
       </Bar>
       {listed.length > 0 ? (
