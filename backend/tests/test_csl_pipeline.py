@@ -141,7 +141,7 @@ async def test_csl_discussion_flow_and_cache_layout(settings, store, fake_llm):
                 for private in ("거리에 주목해요", "태양에 가까워지면 여름이 돼요", "낮이 길면 땅이 오래 데워져요"):
                     assert private not in flat
         # Learner messages are rendered with the learner label and the invitation note.
-        assert any("[T" in t and "학습자 (answering the tutor's invitation): 기울기" in t for t in _texts(calls[-1]))
+        assert any("[T" in t and "학습자 (after a tutor invitation): 기울기" in t for t in _texts(calls[-1]))
 
         # The cache invariants: one session block for every call; per role, an identical system message, and
         # each request's transcript blocks are an exact prefix of the next request's.
@@ -362,3 +362,20 @@ async def test_students_get_two_turns_after_the_tutor(moderator):
     assert "Tutor may step in now: no" in discussion.moderator_request(s, False, False)[1]["content"][-1]["text"]
     d = await discussion.select_speaker(make_session(ROTATION + ["tutor", "peer1", "peer2"]))
     assert d.agent_id == "tutor" and d.directive == "invite"  # an invitation outranks the intervention
+
+
+@pytest.mark.parametrize(("speakers", "invite", "tracks"), [
+    (["peer1"], False, False), (["tutor"], False, False), (["peer1", "tutor"], True, False),
+    (["peer1", "user"], False, True), (["peer1", "peer2"], False, True),
+])
+async def test_v3_tracks_contributions_after_the_opening(speakers, invite, tracks, monkeypatch):
+    from unittest.mock import AsyncMock
+    from app.pipeline.csl import CslInitPipeline, knowledge
+
+    session = make_session(speakers)
+    latest = session.last_message
+    latest.meta["invite"] = invite
+    track = AsyncMock(return_value=[])
+    monkeypatch.setattr(knowledge, "update_states", track)
+    assert await CslInitPipeline().update_states(session, latest) == []
+    assert track.await_count == int(tracks)

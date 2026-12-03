@@ -353,12 +353,17 @@ export default function Home() {
           .filter((participant) => participant.role === "peer")
           .map((participant) => {
             const initial = snapshot.states[participant.id]?.[0]?.state.explanation;
+            const quotedIdea = initial ? `“${initial}”` : "";
+            const description = participant.description ?? "";
+            const learnerLed = snapshot.pipeline === "csl-init";
+            const basis = participant.origin ?? (learnerLed ? undefined : t("peerBasis"));
             return {
               name: participant.name,
               peerIndex: participant.peerIndex ?? 0,
-              basis: participant.origin ?? t("peerBasis"),
-              belief: initial ? `“${initial}”` : (participant.description ?? ""),
-              note: participant.description ?? undefined,
+              // Older rooms put the generator's grade in this field.
+              basis: learnerLed && /misconception|오개념/i.test(basis ?? "") ? undefined : basis,
+              belief: learnerLed ? description.trim() || quotedIdea : quotedIdea || description,
+              note: learnerLed ? undefined : participant.description ?? undefined,
             };
           }),
         ...snapshot.participants

@@ -29,6 +29,10 @@ The module is imported with `backend/` as the working directory: put the code un
 example `backend/app/pipeline/mine.py` → `app.pipeline.mine:MyPipeline`). Extra Python packages go in
 `backend/pyproject.toml` (`dependencies`); the deploy runs `uv sync`.
 
+In `csl-init`, the learner chooses the question during setup. A classmate can open with their starting
+view. Subsequent speakers respond to the public exchange. Students may agree, revise an idea, or leave
+a difference open. The tutor can answer a question, offer the learner the floor, or close the discussion.
+
 ## Running it on the server
 
 `PIPELINE` in `backend/.env` is only the server's default, loaded at startup. You do not need it to try
@@ -77,7 +81,7 @@ session.scratch                            # your private dict, persisted with t
 ```
 
 A `Message` has `role` (`tutor` / `peer` / `user`), `speaker_id`, `speaker_name`, `text`, `turn_number`,
-`invited` (the learner was answering the tutor's invitation) and `meta` (whatever you put in
+`invited` (the learner spoke after the tutor's invitation) and `meta` (whatever you put in
 `SpeakerDecision.meta`).
 
 ## Rules

@@ -53,6 +53,16 @@ def effective_models(settings: Settings) -> tuple[str, str]:
     return _override[0] or settings.openrouter_model, _override[1] or settings.openrouter_model_fast
 
 
+def sonnet_token_limit(client: LLM, default: int, sonnet: int, *, fast: bool = False) -> int:
+    """Allow for Sonnet's reasoning tokens on calls that opt in to a larger budget."""
+    settings = getattr(client, "settings", None)
+    if settings is None:  # An injected client may not route by model.
+        return default
+    main, quick = effective_models(settings)
+    name = quick if fast and quick else main
+    return sonnet if name.startswith("anthropic/claude-sonnet-") else default
+
+
 def extract_json(text: str) -> dict[str, Any]:
     """Parse a JSON object out of a model reply (tolerates code fences and chatter)."""
     text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text.strip())

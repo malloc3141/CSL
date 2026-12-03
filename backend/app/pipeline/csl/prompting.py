@@ -45,7 +45,7 @@ Participants:
 
 The discussion so far is given as one block per message, oldest first, in the form
 [T<turn>] <speaker>: <text>
-"[T7] {user} (answering the tutor's invitation): ..." marks a learner message that answers the tutor's request to explain. The instruction for this call comes after the last message."""
+"[T7] {user} (after a tutor invitation): ..." means the learner spoke when invited. Read their words to tell whether they answered, asked a question or changed direction. The instruction for this call comes after the last message."""
 
 
 def session_block(topic: str, focus: Optional[str], language: str, participants: Sequence[Participant]) -> str:
@@ -58,12 +58,13 @@ def session_block(topic: str, focus: Optional[str], language: str, participants:
     )
 
 
-def render_message(m: Message, language: str) -> str:
+def render_message(m: Message, language: str, *, numbered: bool = True) -> str:
     """One discussion message as it appears in every prompt. Must depend only on the message itself."""
     name = USER_LABEL.get(language, m.speaker_name) if m.role == "user" else m.speaker_name
-    note = " (answering the tutor's invitation)" if m.role == "user" and m.invited else ""
+    note = " (after a tutor invitation)" if m.role == "user" and m.invited else ""
     number = m.turn_number if m.turn_number is not None else "?"
-    return f"[T{number}] {name}{note}: {m.text}"
+    prefix = f"[T{number}] " if numbered else ""
+    return f"{prefix}{name}{note}: {m.text}"
 
 
 def _text(text: str, cached: bool = False) -> dict[str, Any]:
@@ -79,9 +80,11 @@ def build_messages(
     transcript: Sequence[Message],
     language: str,
     tail: str,
+    *,
+    numbered: bool = True,
 ) -> list[dict[str, Any]]:
     """The chat-completions `messages` for one agent call, in cache order."""
-    lines = [render_message(m, language) for m in transcript]
+    lines = [render_message(m, language, numbered=numbered) for m in transcript]
     last = len(lines) - 1
     stride = (last // STRIDE) * STRIDE - 1 if last >= STRIDE else -1  # last block of the latest full stride
     blocks = [_text(line, cached=i in (last, stride)) for i, line in enumerate(lines)]

@@ -84,7 +84,7 @@ export type OverviewParticipant = {
   /** 0-based index among the peers (picks the colour); null for the tutor. */
   peerIndex: number | null;
   /** Why this participant exists. */
-  basis: string;
+  basis?: string;
   /** Initial understanding (peer) or role (tutor). */
   belief: string;
   note?: string;
@@ -141,12 +141,16 @@ export function ClassroomOverview({
           <Participant key={participant.name}>
             <Badge $peerIndex={participant.peerIndex}>{participant.name}</Badge>
             <Details>
-              <dt>{(participant.peerIndex === null ? discussionT : t)("creationBasis")}</dt>
-              <dd>{participant.basis}</dd>
+              {participant.basis && (
+                <>
+                  <dt>{(participant.peerIndex === null ? discussionT : t)("creationBasis")}</dt>
+                  <dd>{participant.basis}</dd>
+                </>
+              )}
               <dt>{(participant.peerIndex === null ? discussionT : t)("initialRole")}</dt>
               <dd>{participant.belief}</dd>
             </Details>
-            <Note>{participant.note ?? ""}</Note>
+            {participant.note && <Note>{participant.note}</Note>}
           </Participant>
         ))}
       </Grid>

@@ -612,11 +612,11 @@ class SessionRunner:
             speaker_name=USER_NAME[s.language], text=text, invited=invited,
             client_message_id=data.client_message_id,
         )
+        self._set_status("running")
         await self._apply_state_updates(message)
         self._error_hold = False
         self._step_credit = False
         self._open_gate_now()  # the agents answer right away
-        self._set_status("running")
         self._save()
 
     def _gap_for(self, text: str) -> float:
@@ -685,11 +685,13 @@ class SessionRunner:
                 )
                 self._gate_from = asyncio.get_running_loop().time()
                 self._gate_base = self._gap_for(text)
-                await self._apply_state_updates(message)
+                # The visible invitation must already be answerable and skippable while
+                # the state tracker is working. A reconnect receives this same wait.
                 if decision.invite_user:
                     s.invited_turn_id = message.id
                     self._set_status("waiting_user")
                     self.emit("user.invited", UserInvited(turn_id=message.id))
+                await self._apply_state_updates(message)
                 self._save()
             finally:
                 self._committing = False

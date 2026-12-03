@@ -11,7 +11,7 @@ import pytest
 from app import llm as llm_module
 from app.orchestrator import Connection, SessionRunner
 from app.pipeline.base import SpeakerDecision
-from app.pipeline.csl import CslPipeline, discussion, knowledge
+from app.pipeline.csl import CslInitPipeline, CslPipeline, discussion, knowledge
 from app.pipeline.csl.prompting import cache_breakpoints, render_message
 from app.protocol import Belief, KnowledgeState, Message, Participant, StateVersion
 from app.session import Session
@@ -320,6 +320,21 @@ async def test_peer_stream_suppresses_unsupported_histories_across_chunk_boundar
     assert unsupported not in json.dumps(data, ensure_ascii=False)
 
 
+@pytest.mark.parametrize(("language", "prediction", "history"), [
+    ("en", "They always land at different times because the heavier ball pulls down harder.",
+     "They always mark our worksheets in red."),
+    ("ko", "아, 이제 무슨 말인지 알아들었어요.", "저는 그 얘기를 어제 선생님께 들었어요."),
+    ("ko", "숟가락을 다른 재료로 만들었으니까요.", "학교에서 직접 봤어요."),
+])
+async def test_predictions_and_conversational_replies_survive_history_filter(
+    session, complete, monkeypatch, language, prediction, history,
+):
+    session.language = language
+    heard, events = await speak_character_by_character(session, monkeypatch, f"{prediction} {history}")
+    assert heard.strip() == prediction
+    assert [e[1]["count"] for e in events] == [1]
+
+
 async def test_habitual_experience_and_current_reasoning_have_different_grounding(session, complete, monkeypatch):
     # Perfect contractions and their expanded forms cite the same assigned account.
     session.states["peer1"][-1].state.explanation = "I have always seen a signature below the left margin."
@@ -501,3 +516,100 @@ async def test_peer_history_is_absent_from_public_deltas_committed_message_and_s
     assert unsupported not in json.dumps(public_events, ensure_ascii=False)
     diagnostics = [e for e in await store.list_events(session.id) if e["type"] == "peer.history_suppressed"]
     assert len(diagnostics) == 1 and diagnostics[0]["data"]["count"] == 1
+
+
+@pytest.mark.parametrize("language, blocked, safe", [
+    ("en", "I heard the author read it.", "The image returns in the last line."),
+    ("ko", "저는 작가가 읽는 걸 직접 봤어요.", "마지막 행에 같은 이미지가 다시 나와요."),
+])
+@pytest.mark.parametrize("scenario", ["clean", "partial", "rewritten", "partial_rewrite", "exhausted", "empty_rewrite"])
+async def test_csl_init_only_commits_checked_speech_and_its_delivery_outcome(
+    session, complete, monkeypatch, store, settings, language, blocked, safe, scenario,
+):
+    session.language = language
+    session.phase = "discussion"
+    mixed = f"{blocked} {safe}"
+    drafts = {
+        "clean": [safe], "partial": [mixed], "rewritten": [blocked, safe],
+        "partial_rewrite": [blocked, mixed], "exhausted": [blocked, blocked], "empty_rewrite": [blocked, ""],
+    }[scenario]
+    requests = []
+
+    async def stream(request, **kwargs):
+        requests.append(request)
+        for char in drafts[len(requests) - 1]:
+            yield char
+
+    monkeypatch.setattr(llm_module._llm, "stream", stream, raising=False)
+    pipeline = CslInitPipeline()
+    decision = SpeakerDecision(agent_id="peer1", meta={"respondTo": 1})
+    monkeypatch.setattr(pipeline, "select_speaker", AsyncMock(return_value=decision))
+    monkeypatch.setattr(pipeline, "update_states", AsyncMock(return_value=[]))
+    runner = SessionRunner(session, pipeline, store, settings)
+    conn = Connection()
+    runner.attach(conn)
+    await runner._agent_turn()
+
+    assert len(requests) == len(drafts)
+    if len(drafts) == 2:
+        assert requests[1][0] == requests[0][0]
+        assert requests[1][-1]["content"][:-1] == requests[0][-1]["content"]
+    assert decision.meta == {"respondTo": 1}
+    public = []
+    while not conn.queue.empty():
+        public.append(conn.queue.get_nowait())
+    assert blocked not in json.dumps(public, ensure_ascii=False)
+    deltas = "".join(e["data"]["text"] for e in public if e["type"] == "message.delta")
+    diagnostics = [e["data"] for e in await store.list_events(session.id) if e["type"] == "peer.history_suppressed"]
+    assert [e["attempt"] for e in diagnostics] == [i for i, draft in enumerate(drafts, 1) if blocked in draft]
+    assert [e["outcome"] for e in diagnostics] == [
+        "partial" if safe in draft else "blocked" for draft in drafts if blocked in draft
+    ]
+    if scenario in ("exhausted", "empty_rewrite"):
+        assert session.status == "paused" and session.turn_count == 2 and not deltas
+        assert not discussion._already_taken_up(session.transcript, 1)
+        pipeline.update_states.assert_not_awaited()
+        return
+
+    message = session.last_message
+    assert message.text == deltas == safe
+    assert message.meta["respondTo"] == 1
+    pipeline.update_states.assert_awaited_once_with(session, message)
+    assert message.meta == decision.meta
+
+
+async def test_interrupting_blocked_peer_during_rewrite_leaves_the_question_open(
+    session, complete, monkeypatch, settings, store,
+):
+    session.phase = "discussion"
+    rewriting = asyncio.Event()
+    attempt = 0
+
+    async def stream(*args, **kwargs):
+        nonlocal attempt
+        attempt += 1
+        if attempt == 1:
+            yield "I saw the author read it."
+        else:
+            yield "A different"
+            rewriting.set()
+            await asyncio.Event().wait()
+
+    monkeypatch.setattr(llm_module._llm, "stream", stream, raising=False)
+    pipeline = CslInitPipeline()
+    decision = SpeakerDecision(agent_id="peer1", meta={"respondTo": 1})
+    monkeypatch.setattr(pipeline, "select_speaker", AsyncMock(return_value=decision))
+    monkeypatch.setattr(pipeline, "update_states", AsyncMock(return_value=[]))
+    runner = SessionRunner(session, pipeline, store, settings)
+    task = asyncio.create_task(runner._agent_turn())
+    try:
+        await asyncio.wait_for(rewriting.wait(), 1)
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    assert session.turn_count == 2 and session.active_turn is None
+    assert not discussion._already_taken_up(session.transcript, 1)
+    pipeline.update_states.assert_not_awaited()
+    events = await store.list_events(session.id)
+    assert all(e["type"] != "message.completed" for e in events)

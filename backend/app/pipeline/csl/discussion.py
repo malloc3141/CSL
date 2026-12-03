@@ -15,11 +15,10 @@ All of this is read fresh from the full transcript on every call, so nothing has
 turns: neither method may change anything (base.py), because the server may throw a prepared turn away.
 Rule-based shortcuts handle the learner's messages and the closing, as before.
 
-Before a peer speaks, a neutral reader identifies the situation in the public exchange. The
-result and that peer's current understanding go in the private tail of the response request.
-Every discussion request uses prompting.build_messages. The session block is shared across roles.
-Within a role, the system blocks are stable and the rendered transcript grows by appending turns.
-The full transcript is sent (no sliding window): at MAX_TURNS=60 it stays a few thousand tokens.
+The original CSL discussion uses a neutral reader before a peer speaks. In csl-init, a student opens
+from their view of the shared question. Subsequent speakers read the public exchange directly. The
+moderator chooses a peer, the tutor, a learner invitation or a close. All roles receive the full
+transcript through prompting.build_messages.
 """
 from __future__ import annotations
 
@@ -28,11 +27,12 @@ import logging
 import re
 from typing import Any, Optional
 
-from ...llm import extract_json, get_llm
+from ...llm import extract_json, get_llm, sonnet_token_limit
 from ...protocol import KnowledgeState, Message
 from ...session import Session
-from ..base import SpeakerDecision, TextSink
-from . import knowledge
+from ..base import PipelineError, SpeakerDecision, TextSink
+from ..baseline import ends_with_question
+from . import knowledge, setup
 from ._peer_speech import PeerSpeechSink
 from .prompting import LANG, USER_LABEL, build_messages, session_block
 
@@ -153,6 +153,19 @@ PEERS_BETWEEN_TUTOR = 2
 # The moderator's reasons for the tutor to step in, and the tutor's instruction for each.
 INTERVENTIONS = {"off_topic": "refocus", "stagnation": "unstick", "missing_information": "inform"}
 
+DISCUSSION_MODERATOR = """Choose who should reply to the latest turn. Give a question to someone who can answer it. If classmates keep making the same point, bring in the tutor to move the discussion forward or close if the exchange has run its course. Invite the learner when their view would help. Close when the learner wants to finish.
+Return JSON with action from the available choices. For a peer, set speaker to one of the eligible student IDs."""
+
+DISCUSSION_PEER = """Talk like a classmate. Respond to the point they're making. A sentence or two is usually enough, and a brief agreement is fine."""
+
+DISCUSSION_TUTOR = "Speak directly to the group as their tutor."
+DISCUSSION_TUTOR_ACTIONS = {
+    "open": "Ask one concrete question about the focus to get people talking.",
+    "reply": "Answer the last speaker's question or respond to their point. If the group is repeating itself, offer a concrete way to settle the point.",
+    "invite": "Ask the learner one concrete question about the students' discussion. Leave the answer to them.",
+    "close": "Wrap up in a sentence or two using what people actually said. Leave a real disagreement visible.",
+}
+
 
 # ---------------------------------------------------------------- helpers
 
@@ -180,11 +193,8 @@ def _session_block(session: Session) -> str:
 
 def _state_text(state: KnowledgeState) -> str:
     beliefs = "\n".join(f"- {b.text}" for b in state.beliefs) or "- (none)"
-    return (
-        f"Beliefs:\n{beliefs}\n"
-        f"Current explanation: {state.explanation or '(none yet)'}\n"
-        f"Questions you are stuck on: {'; '.join(state.open_questions) or '(none)'}"
-    )
+    questions = f"Questions you have: {'; '.join(state.open_questions)}\n" if state.open_questions else ""
+    return f"{questions}Beliefs:\n{beliefs}\nCurrent explanation: {state.explanation or '(none yet)'}"
 
 
 def rotate(session: Session, exclude: Optional[str]) -> str:
@@ -232,10 +242,38 @@ def _respond_to_text(session: Session, decision: SpeakerDecision) -> str:
     )
 
 
+def _discussion_speech(session: Session, decision: SpeakerDecision) -> list[dict[str, Any]]:
+    agent = session.participant(decision.agent_id or "")
+    if agent is None:
+        raise ValueError(f"unknown speaker {decision.agent_id!r}")
+    history = session.transcript
+    if agent.role == "tutor":
+        action = decision.directive or "reply"
+        role = DISCUSSION_TUTOR
+        if action == "reply" and (reference := tutor_notes(session).get("reference")):
+            role += f"\nReference for checking a factual answer: {reference}"
+        tail = DISCUSSION_TUTOR_ACTIONS[action]
+    else:
+        role = DISCUSSION_PEER
+        state = session.state_of(agent.id) or KnowledgeState()
+        view = setup.spoken_view(state.explanation) or " ".join(b.text for b in state.beliefs)
+        tail = f"You are {agent.name}."
+        if view:
+            tail += f" Your current view: {view}"
+        if history and history[-1].meta.get("invite"):
+            # After a pass there are no new learner words to answer.
+            history = history[:-1]
+    room = (f"Discussion in {LANG[session.language]}: {session.focus or session.topic}\n"
+            "Write only the words your speaker says aloud, without a speaker label.")
+    return build_messages(room, role, history, session.language, tail, numbered=False)
+
+
 def speak_request(
-    session: Session, decision: SpeakerDecision, *, peer_context: str | None = None, shorten: bool = False
+    session: Session, decision: SpeakerDecision, *, peer_context: str | None = None, shorten: bool = False,
+    learner_led: bool = False,
 ) -> list[dict[str, Any]]:
-    """`shorten` selects the csl-shorten texts (CslShortenPipeline); everything else is the same request."""
+    if learner_led:
+        return _discussion_speech(session, decision)
     agent = session.participant(decision.agent_id or "")
     if agent is None:
         raise ValueError(f"unknown speaker {decision.agent_id!r}")
@@ -327,16 +365,175 @@ class _PrefixStripper:
                 await self.out.write(self.buffer)
 
 
+class _SingleSpeakerSink:
+    """Stream one speaker's turn, stopping at an explicit transcript heading for another turn."""
+
+    def __init__(self, out: TextSink, names: list[str], participants: list[str]):
+        self.out = out
+        self.names = {name.casefold() for name in names}
+        labels = sorted(set(filter(None, participants)), key=len, reverse=True)
+        choices = "|".join(re.escape(label) for label in labels)
+        # Plain "Name:", Markdown "**Name**:" and bracketed "[Name]" are common transcript labels.
+        self.heading = re.compile(
+            rf"^[ \t]*(?:\[T\d+\][ \t]*)?(?:\*\*)?\[?({choices})"
+            r"(?:\](?:[ \t]*[:：])?|(?:\*\*)?[ \t]*[:：])(?:\*\*)?[ \t]*",
+            re.IGNORECASE,
+        )
+        self.initials = {"[", "*", *(label[0].casefold() for label in labels)}
+        self.limit = len(labels[0]) + 20
+        self.pending = ""
+        self.line_start = True
+        self.stopped = self.spoken = False
+
+    async def write(self, chunk: str) -> None:
+        for part in chunk.splitlines(keepends=True):
+            if self.stopped:
+                return
+            ends_line = part.endswith(("\n", "\r"))
+            if self.line_start:
+                self.pending += part
+                head = self.pending.lstrip()
+                possible_label = not head or head[0].casefold() in self.initials
+                if possible_label and not ends_line and len(self.pending) < self.limit:
+                    continue
+                await self._release_start()
+            else:
+                await self._emit(part)
+            self.line_start = ends_line
+
+    async def _release_start(self) -> None:
+        text, self.pending = self.pending, ""
+        label = self.heading.match(text)
+        if label:
+            if self.spoken or label[1].casefold() not in self.names:
+                self.stopped = True
+                return
+            text = text[label.end():]
+        await self._emit(text)
+
+    async def _emit(self, text: str) -> None:
+        if not self.spoken:
+            text = text.lstrip()
+        if text:
+            await self.out.write(text)
+            self.spoken = True
+
+    async def flush(self) -> None:
+        if self.pending:
+            await self._release_start()
+
+
 # ---------------------------------------------------------------- pipeline methods
 
-async def select_speaker(session: Session) -> SpeakerDecision:
+async def _moderate(request: list[dict[str, Any]], *, learner_led: bool = False) -> dict[str, Any]:
+    try:
+        client = get_llm()
+        limit = sonnet_token_limit(client, 150, 1200, fast=True) if learner_led else 150
+        text = await client.complete(
+            request, fast=True, temperature=0.2, max_tokens=limit, json_mode=learner_led,
+        )
+        return extract_json(text)
+    except Exception as exc:
+        log.warning("moderator failed, rotating: %r", exc)
+        return {}
+
+
+def _addressee(session: Session, text: str) -> str | None:
+    """Only force an unambiguous vocative. Leave ordinary mentions to the moderator."""
+    mentioned = set()
+    addressed = None
+    for person in session.participants:
+        names = [person.name] + (["튜터", "선생님"] if person.role == "tutor" else [])
+        for name in names:
+            address = re.escape(name)
+            # Another named person may be the addressee of a later clause. Leave that
+            # distinction to the moderator, including names with attached Korean particles.
+            if not re.search(rf"(?<!\w){address}(?![a-z0-9_])", text, re.IGNORECASE):
+                continue
+            mentioned.add(person.id)
+            if len(mentioned) > 1:
+                return None
+            vocative = (
+                rf"^@{address}\b"                                # @Maya
+                rf"|^(?:hey\s+)?{address}\s*[,，:]"             # Maya, ...
+                rf"|^{address}\s*(?:님|씨|아|야)(?:\s|[,，:!?]|$)"  # 민준아 ...
+                rf"|[,，]\s*{address}[?!？]?$"                   # ..., Maya?
+            )
+            if re.search(vocative, text.strip(), re.IGNORECASE):
+                addressed = person.id
+    return addressed
+
+
+async def _learner_led_speaker(session: Session, transcript: list[Message]) -> SpeakerDecision:
+    last = transcript[-1]
+    question = not last.meta.get("invite") and ends_with_question(last.text)
+    explicit = _addressee(session, last.text)
+    responding = {"respondTo": last.turn_number} if question or last.role == "user" else {}
+    if question and explicit and explicit != last.speaker_id:
+        return SpeakerDecision(agent_id=explicit, directive="reply" if explicit == "tutor" else None, meta=responding)
+    if len(transcript) >= session.turn_limit - 1 and not question:
+        return SpeakerDecision(agent_id="tutor", directive="close", meta={"closing": True})
+    if len(transcript) == 1 and last.role == "peer" and len(session.peers) > 1:
+        return SpeakerDecision(agent_id=rotate(session, last.speaker_id), meta=responding)
+
+    invited = any(m.meta.get("invite") for m in transcript)
+    allowed = ["peer"]
+    if last.role != "tutor":
+        allowed.append("tutor")
+    if last.role == "peer" and not (question or invited):
+        allowed.append("invite")
+    if not question and (invited or any(m.role == "user" for m in transcript)):
+        allowed.append("close")
+    eligible = [p for p in session.peers if p.id != last.speaker_id] or session.peers
+    room = f"Discussion: {session.focus or session.topic}"
+    choices = ", ".join(f"{p.id} ({p.name})" for p in eligible)
+    tail = f"Available actions: {', '.join(allowed)}. Eligible student IDs: {choices}."
+    request = build_messages(room, DISCUSSION_MODERATOR, transcript, session.language, tail)
+    data = await _moderate(request, learner_led=True)
+    action = data.get("action")
+    if action == "close" and "close" in allowed:
+        return SpeakerDecision(agent_id="tutor", directive="close", meta={"closing": True})
+    if last.role == "user" and explicit:
+        return SpeakerDecision(agent_id=explicit, directive="reply" if explicit == "tutor" else None, meta=responding)
+    if action in ("invite", "close") and "invite" in allowed:
+        return SpeakerDecision(agent_id="tutor", directive="invite", invite_user=True, meta={"invite": True})
+    if action == "tutor" and "tutor" in allowed:
+        return SpeakerDecision(agent_id="tutor", directive="reply", meta=responding)
+    if action == "close" and question and last.role == "user":
+        return SpeakerDecision(agent_id="tutor", directive="reply", meta=responding)
+    choice = data.get("speaker")
+    speaker = next((p.id for p in eligible if p.id == choice), None)
+    if speaker is None and isinstance(choice, str):
+        named = [p.id for p in session.peers if p.name.casefold() == choice.strip().casefold()]
+        if len(named) == 1 and any(p.id == named[0] for p in eligible):
+            speaker = named[0]
+    if speaker is None:
+        speaker = rotate(session, last.speaker_id)
+    return SpeakerDecision(agent_id=speaker, meta=responding)
+
+
+def _opening_view(session: Session, peer_id: str) -> str:
+    """A new room's spoken starting view applies only before anyone takes the floor."""
+    if session.transcript or session.scratch.get("csl_init", {}).get("opening_language") != session.language:
+        return ""
+    state = session.state_of(peer_id)
+    return setup.spoken_view(state.explanation) if state else ""
+
+
+async def select_speaker(session: Session, *, learner_led: bool = False) -> SpeakerDecision:
     transcript = session.transcript
     if not transcript:
+        if learner_led:
+            for peer in session.peers:
+                if _opening_view(session, peer.id):
+                    return SpeakerDecision(agent_id=peer.id, directive="open")
         return SpeakerDecision(agent_id="tutor", directive="open")
     last = transcript[-1]
     if last.role == "tutor" and last.meta.get("closing"):
         # The tutor closed the discussion and the learner did not add anything: end it.
         return SpeakerDecision(end=True)
+    if learner_led:
+        return await _learner_led_speaker(session, transcript)
     if last.role == "user":
         # A peer reacts to the learner first, then the tutor responds.
         return SpeakerDecision(agent_id=rotate(session, None), directive="react")
@@ -350,16 +547,7 @@ async def select_speaker(session: Session) -> SpeakerDecision:
 
     tutor_allowed = _peers_since_tutor(transcript) >= PEERS_BETWEEN_TUTOR
     can_invite = tutor_allowed and turn >= INVITE_MIN_TURN and turn - last_invite(session) >= INVITE_GAP
-    data: dict[str, Any] = {}
-    try:
-        # Plain completion + our own JSON parsing, so the request has the same shape as every other call
-        # (a response_format field could change how the provider renders the prompt).
-        text = await get_llm().complete(
-            moderator_request(session, can_invite, tutor_allowed), fast=True, temperature=0.2, max_tokens=150
-        )
-        data = extract_json(text)
-    except Exception as exc:  # the discussion must go on; rotate instead
-        log.warning("moderator failed, rotating: %r", exc)
+    data = await _moderate(moderator_request(session, can_invite, tutor_allowed))
 
     if _flag(data.get("wrap_up")) and turn >= WRAP_UP_MIN_TURN and last.role != "tutor":
         return SpeakerDecision(agent_id="tutor", directive="close", meta={"closing": True})
@@ -409,23 +597,63 @@ def _already_taken_up(transcript: list[Message], turn: Optional[int]) -> bool:
     return any((m.meta or {}).get("respondTo") == turn for m in transcript)
 
 
-async def speak(session: Session, decision: SpeakerDecision, out: TextSink, *, shorten: bool = False) -> None:
+async def speak(
+    session: Session, decision: SpeakerDecision, out: TextSink, *, shorten: bool = False, learner_led: bool = False
+) -> None:
     agent = session.participant(decision.agent_id or "")
     if agent is None:
         raise ValueError(f"unknown speaker {decision.agent_id!r}")
     peer_context = None
-    if agent.role == "peer":
+    if agent.role == "peer" and not learner_led:
         peer_context = await knowledge.prepare_peer_context(
             session, agent.id, respond_to=decision.meta.get("respondTo")
         )
-    request = speak_request(session, decision, peer_context=peer_context, shorten=shorten)
-    peer_sink = PeerSpeechSink(session, agent.id, out) if agent.role == "peer" else None
-    sink = _PrefixStripper(peer_sink or out, [agent.name, agent.id])
-    async for chunk in get_llm().stream(request, temperature=0.8, max_tokens=400):
-        await sink.write(chunk)
-    await sink.flush()
-    if peer_sink is not None:
-        await peer_sink.flush()
+    request = speak_request(session, decision, peer_context=peer_context, shorten=shorten, learner_led=learner_led)
+    names = [agent.name, agent.id]
+    if not learner_led:
+        peer_sink = PeerSpeechSink(session, agent.id, out) if agent.role == "peer" else None
+        sink = _PrefixStripper(peer_sink or out, names)
+        await _stream_speech(request, sink)
+        await sink.flush()
+        if peer_sink:
+            await peer_sink.flush(attempt=1, allow_fallback=True)
+        return
+
+    labels = [label for p in session.participants for label in (p.name, p.id)]
+    labels.extend([USER_LABEL[session.language], "You", "user"])
+    opening = _opening_view(session, agent.id) if decision.directive == "open" and agent.role == "peer" else ""
+    for attempt in (1, 2):
+        peer_sink = PeerSpeechSink(session, agent.id, out) if agent.role == "peer" else None
+        turn = _SingleSpeakerSink(peer_sink or out, names, labels)
+        if attempt == 1 and opening:
+            await turn.write(opening)
+        else:
+            await _stream_speech(request, turn, learner_led=True)
+        await turn.flush()
+        delivered = turn.spoken
+        if peer_sink:
+            await peer_sink.flush(attempt=attempt, allow_fallback=False)
+            delivered = peer_sink.spoken
+        if delivered:
+            return
+        if attempt == 1:
+            # Retry only when no speech reached the learner. Keep the original exchange and state.
+            instruction = f"Try again. Give only {agent.name}'s own next words."
+            if peer_sink and peer_sink.suppressed:
+                instruction += " Omit unsupported personal or group history."
+            repair = {"type": "text", "text": instruction}
+            request = [*request[:-1], {**request[-1], "content": [*request[-1]["content"], repair]}]
+
+    if session.language == "ko":
+        raise PipelineError("답변을 생성하지 못했어요. 계속하기를 눌러 다시 시도해 주세요.")
+    raise PipelineError("The speaker could not produce a reply. Resume to try this turn again.")
+
+
+async def _stream_speech(request: list[dict[str, Any]], out: TextSink, *, learner_led: bool = False) -> None:
+    client = get_llm()
+    limit = sonnet_token_limit(client, 400, 1200) if learner_led else 400
+    async for chunk in client.stream(request, temperature=0.8, max_tokens=limit):
+        await out.write(chunk)
 
 
 __all__ = ["select_speaker", "speak", "moderator_request", "speak_request", "rotate", "USER_LABEL"]

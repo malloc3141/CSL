@@ -18,18 +18,20 @@ def _normalized(text: str) -> str:
 # ("I thought", "I would", "we could") available to speakers in both supported languages.
 _FREQUENCY = r"(?:always|usually|often|sometimes|routinely|traditionally|never|rarely)"
 _COGNITION = r"(?:think|thought|wonder|assum|reason|consider|discuss|mention|believ|explain|guess|suspect|imagin)"
+_PRACTICE = r"(?:sign|choose|say|write|mark|use|check|sort|decide|agree|prefer|ask|discuss|collect|record)\b"
 _HISTORY = re.compile(
     rf"\b(?:i|we) (?:have|had) (?:{_FREQUENCY} )?(?:been (?!{_COGNITION})|"
     rf"(?!{_COGNITION})\w+ed\b|seen\b|heard\b|done\b|used to\b)"
     r"|\b(?:i|we) (?:was |were |got )(?:told|taught|trained|shown)\b"
     r"|\b(?:i|we) (?:saw|heard|observed|witnessed|used to (?!think\b|believe\b|assume\b|wonder\b)|"
     r"remember (?:when|learning|being told|seeing|hearing))\b"
-    rf"|\b(?:i|we|they|everyone|everybody) {_FREQUENCY} (?!{_COGNITION})\w+"
+    rf"|\b(?:i|we|everyone|everybody) {_FREQUENCY} (?!{_COGNITION})\w+"
+    rf"|\bthey {_FREQUENCY} {_PRACTICE}"
     r"|\b(?:the|our) [\w-]+(?:ers|ors|ists|ants|ents|ees|ians) (?:always|usually|routinely|traditionally) "
-    r"(?:sign|choose|say|write|mark|use|check|sort|decide|agree|prefer|ask|discuss|collect|record)\b"
+    rf"{_PRACTICE}"
     rf"|\b(?:thing|way|how|what) (?:that )?we (?!{_FREQUENCY}\b|{_COGNITION}|have\b|had\b|can\b|"
     r"could\b|might\b|should\b|would\b|mean\b|know\b|need\b|wouldn't\b)\w+"
-    r"|(?:들었|들어\s*왔|배웠|배워\s*왔|가르쳐\s*주셨|겪었|목격했|직접\s*봤|본\s*적이|해\s*왔|하곤\s*했)"
+    r"|(?<![가-힣])(?:들었|들어\s*왔)|(?:배웠|배워\s*왔|가르쳐\s*주셨|겪었|목격했|직접\s*봤|본\s*적이|해\s*왔|하곤\s*했)"
     r"|(?:우리(?:는|가|들이?)?|저희(?:는|가)?)\s+(?:늘|항상|평소에?|예전부터)"
 )
 _QUOTED = re.compile(r'“([^”]+)”|"([^"]+)"|‘([^’]+)’')
@@ -146,13 +148,19 @@ class PeerSpeechSink:
             self.spoken = True
         self.terminal = self.overflow = False
 
-    async def flush(self) -> None:
+    async def flush(self, *, attempt: int, allow_fallback: bool) -> None:
         await self._sentence()
         if self.suppressed:
-            self.session.log("peer.history_suppressed", {"agentId": self.peer_id, "count": self.suppressed})
-            if not self.spoken:
+            outcome = "partial" if self.spoken else "blocked"
+            if not self.spoken and allow_fallback:
                 if self.session.language == "ko":
                     fallback = f"제가 가진 생각은 이래요. {self.idea}" if self.idea else "아직 잘 모르겠어요."
                 else:
                     fallback = f"My starting assumption is this. {self.idea}" if self.idea else "I'm still unsure."
                 await self.out.write(fallback)
+                outcome = "fallback"
+            # This is a generation attempt. A prefetched turn can still be cancelled.
+            self.session.log("peer.history_suppressed", {
+                "agentId": self.peer_id, "turnNumber": self.session.turn_count + 1,
+                "attempt": attempt, "count": self.suppressed, "outcome": outcome,
+            })

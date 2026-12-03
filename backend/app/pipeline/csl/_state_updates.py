@@ -11,7 +11,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from ...config import get_settings
-from ...llm import InvalidModelJSON, get_llm
+from ...llm import InvalidModelJSON, get_llm, sonnet_token_limit
 from ...protocol import Accuracy, Belief, KnowledgeState, Message, Participant
 from ...session import Session
 from ..base import StateUpdate
@@ -244,6 +244,7 @@ def _check_evidence(
 
 async def _propose(
     session: Session, peer: Participant, message: Message, current: KnowledgeState, *, shorten: bool = False,
+    learner_led: bool = False,
 ) -> KnowledgeState | None:
     public_state = {
         "beliefs": [b.model_dump(include={"id", "text"}) for b in current.beliefs],
@@ -293,7 +294,9 @@ async def _propose(
     )
     event = {"agentId": peer.id, "turnNumber": message.turn_number}
     try:
-        data = await get_llm().complete_json(messages, fast=True, temperature=0.2, max_tokens=700)
+        client = get_llm()
+        limit = sonnet_token_limit(client, 700, 1800, fast=True) if learner_led else 700
+        data = await client.complete_json(messages, fast=True, temperature=0.2, max_tokens=limit)
     except InvalidModelJSON:
         session.log("state.proposal_rejected", {**event, "reason": "schema", "detail": "invalid JSON object"})
         return None
@@ -366,7 +369,8 @@ async def _grade(current: KnowledgeState, candidate: KnowledgeState, reference: 
         candidate.explanation_accuracy = grades.explanation_accuracy
 
 
-async def update_states(session: Session, message: Message, *, shorten: bool = False) -> list[StateUpdate]:
+async def update_states(session: Session, message: Message, *, shorten: bool = False,
+                        learner_led: bool = False) -> list[StateUpdate]:
     if message.meta.get("invite"):
         session.scratch.setdefault("baseline", {"tutor": {}})["last_invite"] = session.turn_count
     # All peers share the runner's overall turn budget, including time queued for the LLM.
@@ -379,7 +383,7 @@ async def update_states(session: Session, message: Message, *, shorten: bool = F
         current = session.state_of(peer.id) or KnowledgeState()
         try:
             async with asyncio.timeout_at(proposal_deadline):
-                candidate = await _propose(session, peer, message, current, shorten=shorten)
+                candidate = await _propose(session, peer, message, current, shorten=shorten, learner_led=learner_led)
         except Exception as exc:
             session.log("state.proposal_failed", {
                 "agentId": peer.id, "turnNumber": message.turn_number,

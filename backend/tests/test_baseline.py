@@ -103,6 +103,8 @@ async def test_baseline_pipeline_flow(settings, store, fake_llm):
         assert peer_prompts and all(REFERENCE not in p for p in peer_prompts)
         assert any(REFERENCE in m[0]["content"] for m in fake_llm.streams if "You are the tutor" in m[0]["content"])
         # 민준's state grew by one belief per message, ids stay unique, open questions are capped
+        await c.until("state.updated", lambda d: d["update"]["turnId"] == invited["turnId"]
+                      and d["update"]["agentId"] == "peer1")
         state = s.state_of("peer1")
         ids = [b.id for b in state.beliefs]
         assert len(ids) == len(set(ids)) == 1 + len(speakers)

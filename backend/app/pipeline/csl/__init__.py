@@ -44,8 +44,7 @@ class CslShortenPipeline(CslPipeline):
 
 
 class CslInitPipeline(CslPipeline):
-    """csl with the setup chat of the initialization experiment (setup.py, Seongho), and csl's classroom with
-    one more rule (setup.STATE_ONLY_RULE). The discussion is csl's."""
+    """Learner-led setup and classmate discussion."""
 
     name = "csl-init"
 
@@ -54,3 +53,14 @@ class CslInitPipeline(CslPipeline):
 
     async def build_classroom(self, session: Session) -> Classroom:
         return await setup.build_classroom(session)
+
+    async def select_speaker(self, session: Session) -> SpeakerDecision:
+        return await discussion.select_speaker(session, learner_led=True)
+
+    async def speak(self, session: Session, decision: SpeakerDecision, out: TextSink) -> None:
+        await discussion.speak(session, decision, out, learner_led=True)
+
+    async def update_states(self, session: Session, message: Message) -> list[StateUpdate]:
+        if message.meta.get("invite") or (message.turn_number == 1 and message.role != "user"):
+            return []
+        return await knowledge.update_states(session, message, learner_led=True)
