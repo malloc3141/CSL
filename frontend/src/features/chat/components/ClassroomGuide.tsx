@@ -41,7 +41,17 @@ type Part = (typeof PARTS)[number]["part"];
 type Note = { x: number; y: number; side: Side | "apart"; arrow: number };
 // A soft hole (the empty message list) is shown clear, but notes may lie on it: there is nothing to hide.
 type Hole = { part: Part; box: Box; soft?: true };
-type Layout = { holes: Hole[]; notes: Partial<Record<Part, Note>>; listed: Part[]; bar: number };
+// `bar`: where the guide's bar ends below; `barEnd`: where it stops on the right, short of a part in the page's
+// own top bar (End discussion), which shows through beside it. Both depend on the page only.
+type Layout = {
+  holes: Hole[];
+  notes: Partial<Record<Part, Note>>;
+  listed: Part[];
+  bar: number;
+  barEnd: number | null;
+};
+
+const TOP_BAR = 57; // the page's top bar, which the guide's bar covers
 
 const NARROW = 760; // the page's own stacked layout: no room for notes beside the parts
 const MOST_APART = 2; // more notes away from their parts than this, and the list reads better
@@ -157,17 +167,20 @@ function arrowAt(side: Side, note: Box, target: Box): number {
 function layOut(view: Size, bar: Box, sizes: Partial<Record<Part, Size>>): Layout {
   const holes = PARTS.flatMap(({ part }) => holesOf(part));
   const taken: Box[] = [bar];
+  const inTopBar = holes.filter(({ box }) => box.y + box.h / 2 < TOP_BAR);
+  const barEnd = inTopBar.length > 0 ? Math.min(...inTopBar.map(({ box }) => box.x)) - GAP : null;
   const notes: Layout["notes"] = {};
-  const waiting: { part: Part; target: Box; size: Size; free: (box: Box, apart?: boolean) => boolean }[] = [];
-  for (const { part, spots } of PARTS) {
+  let apart = 0;
+  let crowded = view.w <= NARROW;
+  for (const { part, spots } of crowded ? [] : PARTS) {
     const own = holes.filter((hole) => hole.part === part).map((hole) => hole.box);
     const size = sizes[part];
     if (own.length === 0 || !size) continue;
     const target = own.reduce(union);
     // A note beside its part cannot cover it; one placed apart must not either.
-    const free = (box: Box, apart = false) =>
+    const free = (box: Box, isApart = false) =>
       taken.every((other) => !overlaps(box, other, EDGE)) &&
-      holes.every((hole) => (hole.part === part && !apart) || hole.soft || !overlaps(box, hole.box, 2));
+      holes.every((hole) => (hole.part === part && !isApart) || hole.soft || !overlaps(box, hole.box, 2));
     let note: Note | null = null;
     for (const spot of spots) {
       const at = spotsFor(spot, target, size, view).find(({ x, y }) => free({ x, y, ...size }));
@@ -176,29 +189,24 @@ function layOut(view: Size, bar: Box, sizes: Partial<Record<Part, Size>>): Layou
         break;
       }
     }
-    if (note) {
-      notes[part] = note;
-      taken.push({ x: note.x, y: note.y, ...size });
-    } else {
-      waiting.push({ part, target, size, free });
+    // No place beside the part: the free place nearest it, taken now, before later parts fill the screen
+    // (End discussion, in the top bar above the panel, has none beside it).
+    if (!note) {
+      const at = nearestFree(target, size, view, (box) => free(box, true));
+      if (!at || ++apart > MOST_APART) {
+        crowded = true;
+        break;
+      }
+      note = { ...at, side: "apart", arrow: 0 };
     }
-  }
-  // Then the parts with no place beside them: the free place nearest the part.
-  let crowded = view.w <= NARROW || waiting.length > MOST_APART;
-  for (const { part, target, size, free } of crowded ? [] : waiting) {
-    const at = nearestFree(target, size, view, (box) => free(box, true));
-    if (!at) {
-      crowded = true;
-      break;
-    }
-    notes[part] = { ...at, side: "apart", arrow: 0 };
-    taken.push({ ...at, ...size });
+    notes[part] = note;
+    taken.push({ x: note.x, y: note.y, ...size });
   }
   if (crowded) {
     const present = PARTS.filter(({ part }) => holes.some((hole) => hole.part === part)).map(({ part }) => part);
-    return { holes, notes: {}, listed: present, bar: bar.y + bar.h };
+    return { holes, notes: {}, listed: present, bar: bar.y + bar.h, barEnd };
   }
-  return { holes, notes, listed: [], bar: bar.y + bar.h };
+  return { holes, notes, listed: [], bar: bar.y + bar.h, barEnd };
 }
 
 // The free place nearest the part for a note that cannot be beside it.
@@ -251,29 +259,35 @@ const Shade = styled.svg`
   .ring { fill: none; stroke: ${({ theme }) => theme.colors.YELLOW[300]}; stroke-width: 3px; }
 `;
 
-// Over the page's own top bar: the title and the button that closes the guide.
+// Over the page's own top bar: the title and the button that closes the guide. One line, so that it never grows
+// over the parts below it; texts that do not fit are cut short.
 const Bar = styled.div`
   position: absolute;
   top: 0;
   right: 0;
   left: 0;
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px 24px;
+  gap: 24px;
   box-sizing: border-box;
-  min-height: 57px; /* the page's own top bar */
-  padding: 8px 24px;
+  height: ${TOP_BAR}px;
+  padding: 0 24px;
   z-index: 1; /* over the badges */
   background: ${({ theme }) => theme.colors.WHITE};
   box-shadow: 0 2px 12px rgb(0 0 0 / 20%);
 
+  & > div { min-width: 0; }
+  h2, p { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   h2 { margin: 0; font-size: 16px; }
   p { margin: 2px 0 0; color: ${({ theme }) => theme.colors.GRAY[500]}; font-size: 13px; }
-  footer { display: flex; align-items: center; gap: 12px; margin-left: auto; }
+  footer { display: flex; flex: 0 1 auto; align-items: center; gap: 12px; min-width: 0; margin-left: auto; }
   footer p { margin: 0; }
-  @media (max-width: 760px) { padding: 8px 12px; }
+  footer button { flex: none; }
+  @media (max-width: 760px) {
+    padding: 0 12px;
+    footer p { display: none; } /* the status in the controls says it too */
+  }
 `;
 
 // The guide's own yellow, so that it is not taken for one of the page's buttons (the chosen speed is slate).
@@ -325,13 +339,15 @@ const List = styled.ol`
   li b { display: block; font-size: 14px; }
 `;
 
+const BADGE = 20;
+
 const Marker = styled.span`
   display: inline-flex;
   flex: none;
   align-items: center;
   justify-content: center;
-  width: 20px;
-  height: 20px;
+  width: ${BADGE}px;
+  height: ${BADGE}px;
   border-radius: 50%;
   background: ${({ theme }) => theme.colors.YELLOW[300]};
   color: ${({ theme }) => theme.colors.GRAY[900]};
@@ -478,7 +494,10 @@ export function ClassroomGuide({ open, paused, onClose }: ClassroomGuideProps) {
           </g>
         ))}
       </Shade>
-      <Bar ref={bar}>
+      <Bar
+        ref={bar}
+        style={shown?.barEnd != null ? { right: "auto", width: shown.barEnd, borderBottomRightRadius: 12 } : undefined}
+      >
         <div>
           <h2 id={titleId}>{t("guideTitle")}</h2>
           <p>{t("guideIntro")}</p>
@@ -509,11 +528,15 @@ export function ClassroomGuide({ open, paused, onClose }: ClassroomGuideProps) {
       ) : null}
       {numbered.map((part) => {
         const hole = shown?.holes.find((h) => h.part === part);
-        return hole ? (
-          <Badge key={part} aria-hidden="true" style={{ left: hole.box.x, top: hole.box.y }}>
+        if (!shown || !hole) return null;
+        // Fully on screen, and out from under the bar for a part whose top it covers.
+        const underBar = shown.barEnd === null || hole.box.x < shown.barEnd;
+        const top = Math.max(hole.box.y, (underBar ? shown.bar : 0) + BADGE / 2 + 2);
+        return (
+          <Badge key={part} aria-hidden="true" style={{ left: hole.box.x, top }}>
             {numberOf(part)}
           </Badge>
-        ) : null;
+        );
       })}
       {PARTS.map(({ part, n, title, body }) => {
         const note = shown?.notes[part];

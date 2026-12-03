@@ -17,8 +17,8 @@ import { ChatConversation } from "@/features/chat/components/ChatConversation";
 import { DiscussionControls } from "@/features/chat/components/DiscussionControls";
 import { UnderstandingPanel } from "@/features/chat/components/UnderstandingPanel";
 import { ChatEmptyState } from "@/features/chat/components/ChatStyles";
-import { SetupDetailsDialog } from "@/features/chat/components/SetupDetailsDialog";
 import { ClassroomGuide } from "@/features/chat/components/ClassroomGuide";
+import { EndDiscussionButton } from "@/features/chat/components/EndDiscussionButton";
 import { useLeaveWarning } from "@/features/chat/useLeaveWarning";
 import { PostSurveyDialog } from "@/features/survey/components/PostSurveyDialog";
 import type { PostSurveyAnswers } from "@/features/survey/components/PostSurveyDialog";
@@ -54,7 +54,7 @@ const Classroom = styled.main<{ $panelOpen: boolean }>`
   }
 `;
 
-// The learning goal, in the top bar: one line, the full text in its tooltip and in the setup details.
+// The learning goal, in the top bar: one line, the full text in its tooltip. Then the guide and "End discussion".
 const Goal = styled.div`
   display: flex;
   align-items: center;
@@ -63,14 +63,14 @@ const Goal = styled.div`
   flex: 1;
   padding-left: 16px;
   border-left: 1px solid ${({ theme }) => theme.colors.GRAY[200]};
-  h1 {
+  & > h1 {
     flex: none;
     margin: 0;
     color: ${({ theme }) => theme.colors.SLATE[600]};
     font-size: 13px;
     font-weight: 600;
   }
-  p {
+  & > p {
     min-width: 0;
     margin: 0;
     overflow: hidden;
@@ -79,19 +79,22 @@ const Goal = styled.div`
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  & > span {
+  /* The buttons only: "End discussion" brings its own dialog and reminder along. */
+  & > div {
     display: flex;
     flex: none;
-    gap: 4px;
+    align-items: center;
+    gap: 8px;
     margin-left: auto;
   }
-  button {
+  & > div > button,
+  & > div > div > button {
     display: inline-flex;
     align-items: center;
     padding: 6px 12px;
     font-size: 13px;
   }
-  button[aria-label] { padding: 6px 8px; } /* the guide's icon button */
+  & > div > button[aria-label] { padding: 6px 8px; } /* the guide's icon button */
   @media (max-width: 760px) {
     padding-left: 0;
     border-left: 0;
@@ -203,7 +206,6 @@ export default function ChatPage() {
   const [seen, setSeen] = useState<Record<string, number> | null>(null);
   const [flash, setFlash] = useState<string | null>(null);
   const bottom = useRef<HTMLDivElement>(null);
-  const setupDialog = useRef<HTMLDialogElement>(null);
   // Usage log (backend/docs/USAGE_LOG.md): when the understanding panel was opened, and the message being typed.
   const panelOpenedAt = useRef<number | null>(null);
   const typing = useRef<{ context: "invited" | "free"; maxChars: number } | null>(null);
@@ -293,7 +295,7 @@ export default function ChatPage() {
   const activeText = active?.text ?? null;
 
   useEffect(() => {
-    if (!setupDialog.current?.open) bottom.current?.scrollIntoView({ block: "nearest" });
+    bottom.current?.scrollIntoView({ block: "nearest" });
   }, [messageCount, activeText]);
 
   // A session that is still being set up belongs on the start page.
@@ -523,10 +525,7 @@ export default function ChatPage() {
           <h1>{t("learningGoal")}</h1>
           <p title={goal}>{goal}</p>
           {snapshot && (
-            <span>
-              <Button variant="ghost" aria-haspopup="dialog" onClick={() => setupDialog.current?.showModal()}>
-                {t("viewSetupDetails")}
-              </Button>
+            <div>
               <Button
                 variant="ghost"
                 aria-haspopup="dialog"
@@ -536,11 +535,13 @@ export default function ChatPage() {
               >
                 <CircleHelp size={16} aria-hidden="true" />
               </Button>
-            </span>
+              {phase === "discussion" ? (
+                <EndDiscussionButton disabled={connection !== "open"} onEnd={actions.end} reminder={endReminder} />
+              ) : null}
+            </div>
           )}
         </Goal>
       </Navbar>
-      {snapshot && <SetupDetailsDialog dialogRef={setupDialog} snapshot={snapshot} />}
       <ClassroomGuide open={guide !== null} paused={status === "paused"} onClose={closeGuide} />
       <Classroom
         ref={classroom}
@@ -604,9 +605,7 @@ export default function ChatPage() {
             onStep={actions.step}
             onPause={actions.pause}
             onResume={actions.resume}
-            onEnd={actions.end}
             onReopen={actions.reopen}
-            endReminder={endReminder}
           />
         </ChatConversation>
         {panelOpen ? (
