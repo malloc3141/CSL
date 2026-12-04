@@ -221,10 +221,34 @@ function EventLog({ token, sessionId }: { token: string; sessionId: string }) {
   );
 }
 
-function SessionView({ token, sessionId }: { token: string; sessionId: string }) {
+function SessionView({
+  token,
+  sessionId,
+  onDeleted,
+}: {
+  token: string;
+  sessionId: string;
+  onDeleted: () => void;
+}) {
   const { t } = useI18n();
   const fetcher = useCallback(() => adminApi.session(token, sessionId), [token, sessionId]);
   const { data: detail, error, reload: load } = useAdminLoad<AdminSessionDetail>(fetcher);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+
+  const remove = async () => {
+    if (!detail) return;
+    if (!window.confirm(t("confirmDeleteSession", { topic: detail.snapshot.topic }))) return;
+    setDeleting(true);
+    setDeleteError(null);
+    try {
+      await adminApi.deleteSession(token, sessionId);
+      onDeleted();
+    } catch (cause) {
+      setDeleteError(errorMessage(cause));
+      setDeleting(false);
+    }
+  };
 
   if (error) return <ErrorText>{error}</ErrorText>;
   if (!detail) return <Meta>{t("loading")}</Meta>;
@@ -247,7 +271,11 @@ function SessionView({ token, sessionId }: { token: string; sessionId: string })
           <Button variant="ghost" onClick={() => download(`csl-${s.sessionId}.json`, detail)}>
             {t("downloadJson")}
           </Button>
+          <Button variant="ghost" onClick={remove} disabled={deleting}>
+            {deleting ? t("deletingSession") : t("deleteSession")}
+          </Button>
         </Row>
+        {deleteError ? <ErrorText>{deleteError}</ErrorText> : null}
         <Meta>
           {s.sessionId} · {s.pipeline || "?"} · {s.phase} / {s.status} · {s.language} {t("startedAt", { date: dateTime(s.createdAt) })} ·{" "}
           {detail.live ? t("inMemoryCopy") : t("storedCopy")}
@@ -375,7 +403,15 @@ export function SessionsTab({ token }: { token: string }) {
 
       <div style={{ display: "flex", flexDirection: "column", gap: 16, minWidth: 0 }}>
         {selected ? (
-          <SessionView key={selected} token={token} sessionId={selected} />
+          <SessionView
+            key={selected}
+            token={token}
+            sessionId={selected}
+            onDeleted={() => {
+              setSelected(null);
+              load();
+            }}
+          />
         ) : (
           <Card>
             <Meta>{t("pickSession")}</Meta>

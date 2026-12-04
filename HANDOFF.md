@@ -31,7 +31,7 @@ Who works where, as of 2026-11-22. · 2026-11-22 기준, 누가 어디서 무엇
 | `/chat` | 제품 교실 화면 |
 | `/dev` | 실제 세션 전체를 돌려보는 페이지 (설정 대화 → 교실 → 토론 → knowledge state 패널). 파이프라인 선택 가능 |
 | `/mypage` | 로그인, 내 세션 목록, 이어가기 |
-| `/admin` | LLM 사용량, 비용, 캐시 적중률, 모델 교체, 세션 기록(사용자 포함)과 이벤트 로그. admin token 필요 |
+| `/admin` | LLM 사용량, 비용, 캐시 적중률, 모델 교체, 세션 기록(사용자 포함)과 이벤트 로그, 세션 삭제(영구). admin token 필요 |
 
 ### 2. 공통: 실행과 배포
 
@@ -51,7 +51,7 @@ pnpm dev
 - 로컬 프론트엔드는 **로컬 백엔드**에 붙여야 합니다. 실서버 백엔드는 `https://csl.kimhm.in` 에서 온 요청만 받습니다.
 - 실제 모델로 돌리려면 `backend/.env.example`을 `backend/.env`로 복사하고 `PIPELINE`, `OPENROUTER_API_KEY`,
   `OPENROUTER_MODEL`을 채웁니다. `.env`는 커밋되지 않습니다. 키와 토큰을 추적되는 파일에 넣지 마세요.
-- `main`에 push하면 서버에서 `uv run pytest`(백엔드 157개)와 `pnpm build`(타입 검사 포함)를 먼저 돌립니다.
+- `main`에 push하면 서버에서 `uv run pytest`(백엔드 334개)와 `pnpm build`(타입 검사 포함)를 먼저 돌립니다.
   하나라도 실패하면 배포되지 않고 실서버는 그대로입니다. push 전에 로컬에서 두 명령을 돌려 보세요.
 - push가 곧 배포이므로, 브랜치에서 작업하고 통과한 뒤 `main`에 합치는 것을 권장합니다.
 - 배포는 코드만 바꿉니다. 서버의 `backend/.env`(기본 `PIPELINE`, 키, access code)는 Hyunmin이 직접 바꿉니다.
@@ -372,7 +372,7 @@ const { snapshot, connection, error, actions } = useCslSession(sessionId);
 | `/chat` | Product classroom page |
 | `/dev` | Runs a whole real session (setup chat → classroom → discussion → knowledge-state panels). Lets you pick the pipeline |
 | `/mypage` | Sign in, my sessions, continue one |
-| `/admin` | LLM usage, cost, cache hit rate, model switch, session history (with the user) and event log. Needs the admin token |
+| `/admin` | LLM usage, cost, cache hit rate, model switch, session history (with the user) and event log, session delete (permanent). Needs the admin token |
 
 ### 2. Everyone: run and deploy
 
@@ -393,7 +393,7 @@ pnpm dev
 - A local frontend has to talk to a **local backend**. The live backend only accepts requests from `https://csl.kimhm.in`.
 - For real models, copy `backend/.env.example` to `backend/.env` and fill in `PIPELINE`, `OPENROUTER_API_KEY` and
   `OPENROUTER_MODEL`. `.env` is not committed. Never put keys or tokens in a tracked file.
-- On a push to `main` the server first runs `uv run pytest` (157 backend tests) and `pnpm build` (includes the type
+- On a push to `main` the server first runs `uv run pytest` (334 backend tests) and `pnpm build` (includes the type
   check). If either fails, nothing is deployed and the live site stays as it was. Run both locally before pushing.
 - A push is a deploy, so working on a branch and merging into `main` once both pass is recommended.
 - A deploy only changes code. The server's `backend/.env` (default `PIPELINE`, keys, access code) is changed by

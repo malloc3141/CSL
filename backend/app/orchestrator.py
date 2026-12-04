@@ -195,6 +195,9 @@ class SessionRunner:
         self._error_hold = False
         self._auto_paused = False
         self._typing_connections: set[Connection] = set()
+        # Set when the admin deletes the session: from then on nothing of it is written to the store
+        # (a closing WebSocket or a cancelled turn must not re-create the rows just removed).
+        self.deleted = False
         session.log = lambda type_, data: self.emit(type_, data, broadcast=False)
         # Usage log (docs/USAGE_LOG.md). The learner's nickname, set by the registry.
         self.nickname: Optional[str] = None
@@ -238,7 +241,7 @@ class SessionRunner:
         payload = data.wire() if isinstance(data, Wire) else data
         ts = time.time()
         seq: Optional[int] = None
-        if persist:
+        if persist and not self.deleted:
             s.seq += 1
             seq = s.seq
             self.store.log_event(s.id, seq, ts, type_, payload)
@@ -266,6 +269,8 @@ class SessionRunner:
 
     def detach(self, conn: Connection) -> None:
         self.connections.discard(conn)
+        if self.deleted:
+            return
         self.last_activity = time.time()
         self.emit("client.disconnected", {"connections": len(self.connections)}, broadcast=False)
         if not self.connections:
@@ -295,6 +300,8 @@ class SessionRunner:
         turn_index: Optional[int] = None,
     ) -> None:
         """Append one event to the usage log (docs/USAGE_LOG.md). Never raises."""
+        if self.deleted:
+            return
         try:
             s = self.session
             self.store.log_usage(
@@ -349,6 +356,8 @@ class SessionRunner:
             self.inbox.put_nowait(("typing.changed", (conn, TypingChanged(active=False), "message")))
 
     def _save(self) -> None:
+        if self.deleted:
+            return
         s = self.session
         self.store.save_session(s.id, s.topic, s.created_at, s.dump(), s.user_id)
 
@@ -1235,6 +1244,23 @@ class SessionRegistry:
             runner.emit("session.restored", {}, broadcast=False)
             runner.start()
             return runner
+
+    async def delete(self, session_id: str) -> bool:
+        """Delete a session for good: stop it if it is live (its WebSockets are closed), then remove
+        its row, event log and usage log from the store. False if there was no such session.
+
+        Holds the restore lock, so a client reconnecting meanwhile cannot bring it back.
+        """
+        async with self._restore_lock:
+            runner = self.runners.pop(session_id, None)
+            if runner is not None:
+                runner.deleted = True
+                await runner.stop()
+            sessions, events, usage = await self.store.delete_session(session_id)
+        if runner is None and not (sessions or events or usage):
+            return False
+        log.info("session %s deleted (%d events, %d usage events)", session_id, events, usage)
+        return True
 
     async def _evict_idle(self) -> None:
         while True:

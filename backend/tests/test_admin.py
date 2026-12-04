@@ -199,3 +199,53 @@ def test_llm_uses_override_and_logs_cost(tmp_path):
     assert "cachedTokens" not in data  # the provider reported no cache figure
     assert logged[1][1]["cachedTokens"] == 700 and "cacheWriteTokens" not in logged[1][1]
     assert logged[2][1]["cachedTokens"] == 0 and logged[2][1]["cacheWriteTokens"] == 880
+
+
+def test_delete_session_removes_it_everywhere(tmp_path):
+    from starlette.websockets import WebSocketDisconnect
+
+    with TestClient(make_app(tmp_path)) as http:
+        user = http.post("/api/users/login", json={"name": "deleter"}).json()["user"]["userId"]
+        sid = http.post("/api/sessions", json={"topic": "gone", "userId": user}).json()["sessionId"]
+        keep = http.post("/api/sessions", json={"topic": "kept"}).json()["sessionId"]
+        store = http.app.state.store
+        store.log_event(sid, 9001, time.time(), "llm.call", {"model": "a/main", "promptTokens": 10, "cost": 0.25})
+        store.log_usage(sid, "deleter", "post_survey", {"understanding": 3}, None, time.time(), None)
+
+        assert http.delete(f"/api/admin/sessions/{sid}").status_code == 401
+        # The admin page on another origin (a local frontend) needs DELETE in the CORS preflight.
+        preflight = http.options(f"/api/admin/sessions/{sid}", headers={
+            "Origin": "http://localhost:3000", "Access-Control-Request-Method": "DELETE",
+            "Access-Control-Request-Headers": "authorization"})
+        assert preflight.status_code == 200 and "DELETE" in preflight.headers["access-control-allow-methods"]
+        # Deleted while a client is connected: its socket is closed and nothing of it is written again.
+        with pytest.raises(WebSocketDisconnect):
+            with http.websocket_connect(f"/ws/sessions/{sid}") as ws:
+                assert ws.receive_json()["type"] == "session.snapshot"
+                assert http.delete(f"/api/admin/sessions/{sid}", headers=AUTH).status_code == 204
+                while True:
+                    ws.receive_json()
+
+        assert sid not in http.app.state.registry.runners
+        assert http.get(f"/api/sessions/{sid}").status_code == 404
+        assert http.get(f"/api/admin/sessions/{sid}", headers=AUTH).status_code == 404
+        assert http.get(f"/api/admin/sessions/{sid}/events", headers=AUTH).json() == []
+        assert [r["sessionId"] for r in http.get("/api/admin/sessions", headers=AUTH).json()] == [keep]
+        assert http.get("/api/admin/usage", headers=AUTH).json()["total"]["calls"] == 0
+        assert http.get(f"/api/users/{user}/sessions").json() == []
+        assert http.portal.call(store.list_usage, sid) == [] and http.portal.call(store.list_usage, keep)
+        assert sid not in {row["sessionId"] for row in http.get("/api/admin/surveys", headers=AUTH).json()}
+        with pytest.raises(WebSocketDisconnect) as closed:
+            with http.websocket_connect(f"/ws/sessions/{sid}") as ws:
+                ws.receive_json()
+        assert closed.value.code == 4404
+        assert http.delete(f"/api/admin/sessions/{sid}", headers=AUTH).status_code == 404
+        assert http.delete("/api/admin/sessions/nope", headers=AUTH).status_code == 404
+
+    # A stored session that is not in memory is deleted without being restored, and stays gone.
+    with TestClient(make_app(tmp_path)) as http:
+        assert http.delete(f"/api/admin/sessions/{keep}", headers=AUTH).status_code == 204
+        assert keep not in http.app.state.registry.runners
+    with TestClient(make_app(tmp_path)) as http:
+        assert http.get("/api/admin/sessions", headers=AUTH).json() == []
+        assert http.get(f"/api/sessions/{sid}").status_code == 404

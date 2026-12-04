@@ -371,5 +371,8 @@
   "surveyNotAnswered": "Ended, no answer",
   "surveyNotEnded": "Not ended",
   "surveyAdminNote": "One row per session created since the usage log went live; earlier sessions have no survey. All ratings are 1–5. If a survey was sent more than once (a reopened discussion ends again), the last answer is shown. Test sessions are included; for the full per-session report with exclusions, run backend/scripts/usage_report.py.",
-  "noSurveys": "No sessions in the usage log yet."
+  "noSurveys": "No sessions in the usage log yet.",
+  "deleteSession": "Delete session",
+  "deletingSession": "Deleting…",
+  "confirmDeleteSession": "Delete the session “{topic}” for good? Its transcript, knowledge states and event log are removed, and its LLM cost drops out of Usage and its survey answers out of Surveys. A learner who has it open is disconnected. This cannot be undone."
 }

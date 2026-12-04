@@ -4,6 +4,9 @@
     GET  /api/admin/sessions/{id}            snapshot (messages, states) + pipeline scratch
     GET  /api/admin/sessions/{id}/events     raw event log
     GET  /api/admin/surveys                  pre and post survey answers, one row per session of the usage log
+    DELETE /api/admin/sessions/{id}          delete a session for good: stops it if live, removes its row,
+                                             its event log (and with it its LLM cost from the usage) and its
+                                             usage log (and with it its survey answers)
     GET  /api/admin/usage?tzOffset=540       LLM usage (tokens, cost, prompt-cache hit rate) by model and
                                              day, plus the OpenRouter key's spend
     GET  /api/admin/config                   models in use
@@ -20,7 +23,7 @@ import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Optional
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 
 from . import openrouter
 from .config import Settings
@@ -226,6 +229,12 @@ def admin_router(settings: Settings) -> APIRouter:
     async def surveys(request: Request) -> list[dict[str, Any]]:
         events = await request.app.state.store.list_usage(event_types=SURVEY_EVENTS)
         return [row.wire() for row in survey_rows(events)]
+
+    @router.delete("/sessions/{session_id}", status_code=204)
+    async def delete_session(session_id: str, request: Request) -> Response:
+        if not await request.app.state.registry.delete(session_id):
+            raise HTTPException(404, "No such session.")
+        return Response(status_code=204)
 
     @router.get("/usage")
     async def usage(request: Request, tz_offset: int = Query(default=0, alias="tzOffset", ge=-720, le=840)) -> dict[str, Any]:

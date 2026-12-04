@@ -72,7 +72,7 @@ def create_app(settings: Optional[Settings] = None, pipeline: Optional[Pipeline]
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["*"] if allow_all else origins,
-        allow_methods=["GET", "POST", "PUT"],
+        allow_methods=["GET", "POST", "PUT", "DELETE"],
         allow_headers=["*"],
     )
     recent: dict[str, deque[float]] = defaultdict(deque)

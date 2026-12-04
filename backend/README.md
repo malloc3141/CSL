@@ -20,7 +20,7 @@ browser ── REST + WebSocket ──> FastAPI (one process)
 | `app/config.py` | Every setting, with its default. |
 | `app/main.py` | REST + WebSocket endpoints, access code, rate limit. |
 | `app/users.py` | Nickname login and a user's session list. |
-| `app/admin.py` | Admin API for the frontend's `/admin` page: usage and cost, runtime model switch, session history, event export, survey answers. |
+| `app/admin.py` | Admin API for the frontend's `/admin` page: usage and cost, runtime model switch, session history, event export, survey answers, session delete. |
 | `app/openrouter.py` | OpenRouter model list (prices) and key spend, for the admin page. |
 | `app/pipeline/base.py` | The interface the agent code implements. |
 | `app/pipeline/mock.py` | Scripted lo-fi scenario, no LLM. For frontend work and tests. |
@@ -29,7 +29,7 @@ browser ── REST + WebSocket ──> FastAPI (one process)
 | `app/llm.py` | OpenRouter client: streaming, JSON calls, retries, per-call usage, cost and cache log, runtime model override. Sends the session id with every call so one session stays on one provider (prompt cache). |
 | `scripts/cli.py` | Run a session in the terminal, without server or frontend. |
 | `scripts/gen_ts.py` | Regenerate `frontend/src/lib/csl/protocol.ts` after changing `protocol.py`. |
-| `tests/` | 157 tests, no network: orchestrator, REST/WebSocket, baseline, csl (discussion, classroom, state updates, peer context) and LLM client with fakes, admin API, per-session pipelines, users. |
+| `tests/` | 334 tests, no network: orchestrator, REST/WebSocket, baseline, csl (discussion, classroom, state updates, peer context) and LLM client with fakes, admin API, per-session pipelines, users. |
 
 ## Run
 
@@ -118,10 +118,15 @@ The ones that matter in production:
     `PIPELINE=mock`.
   - *Sessions*: every stored session (cost per session), its setup chat and discussion, every knowledge-state
     version, the pipeline's `scratch`, and the raw event log (filter, JSON download). Viewing a session does
-    not load it into memory.
+    not load it into memory. *Delete session* (after a confirm) removes it for good: a live session is
+    stopped and its WebSockets closed, then its row, its whole event log and its usage log are deleted, so
+    its LLM cost drops out of *Usage* (the OpenRouter key spend does not change) and its answers out of
+    *Surveys* and `scripts/usage_report.py`. Back up `data/csl.db` first if the data
+    may be needed for the analysis.
 
   API (all need `Authorization: Bearer $ADMIN_TOKEN`): `GET /api/admin/sessions`, `GET /api/admin/sessions/{id}`,
-  `GET /api/admin/sessions/{id}/events`, `GET /api/admin/usage?tzOffset=<minutes east of UTC>`,
+  `GET /api/admin/sessions/{id}/events`, `DELETE /api/admin/sessions/{id}` (204, 404 if unknown),
+  `GET /api/admin/usage?tzOffset=<minutes east of UTC>`,
   `GET|PUT /api/admin/config` (`{model, modelFast}`, `""` = back to `.env`), `GET /api/admin/models[?refresh=true]`.
   Types: the `Admin*`, `Usage*`, `ModelConfig*`, `ModelInfo` models in `app/protocol.py`.
 

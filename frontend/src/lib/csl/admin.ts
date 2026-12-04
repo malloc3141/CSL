@@ -39,6 +39,7 @@ async function adminFetch<T>(token: string, path: string, init?: RequestInit): P
     }
     throw new Error(typeof body?.detail === "string" ? body.detail : `HTTP ${response.status}`);
   }
+  if (response.status === 204) return undefined as T;
   return (await response.json()) as T;
 }
 
@@ -58,4 +59,7 @@ export const adminApi = {
   surveys: (token: string) => adminFetch<AdminSurveyRow[]>(token, "/surveys"),
   events: (token: string, sessionId: string) =>
     adminFetch<AdminEvent[]>(token, `/sessions/${encodeURIComponent(sessionId)}/events`),
+  /** Deletes the session for good: its transcript, states, event log and LLM cost records. */
+  deleteSession: (token: string, sessionId: string) =>
+    adminFetch<void>(token, `/sessions/${encodeURIComponent(sessionId)}`, { method: "DELETE" }),
 };

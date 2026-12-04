@@ -313,6 +313,21 @@ class Store:
             for r in rows
         ]
 
+    def _delete_session(self, session_id: str) -> tuple[int, int, int]:
+        assert self._db is not None
+        with self._lock:
+            events = self._db.execute("DELETE FROM events WHERE session_id = ?", (session_id,)).rowcount
+            usage = self._db.execute("DELETE FROM usage_events WHERE session_id = ?", (session_id,)).rowcount
+            sessions = self._db.execute("DELETE FROM sessions WHERE id = ?", (session_id,)).rowcount
+            self._db.commit()
+        return sessions, events, usage
+
+    async def delete_session(self, session_id: str) -> tuple[int, int, int]:
+        """Remove a session's row, its whole event log (its `llm.call` events included) and its usage log
+        (survey answers included). Returns (sessions, events, usage events) deleted."""
+        await self.flush()
+        return await asyncio.to_thread(self._delete_session, session_id)
+
     async def list_events(self, session_id: str) -> list[dict[str, Any]]:
         await self.flush()
         rows = await asyncio.to_thread(
